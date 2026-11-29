@@ -51,7 +51,7 @@ web-sys = { version = "0.3", features = [
 
 [dev-dependencies]
 # 渲染测试：把 Markdown 组件 SSR 成 HTML 字符串再断言
-dioxus-ssr = "0.7.9"
+dioxus-ssr = "0.7.10"
 
 [features]
 server = ["dioxus/server"]
