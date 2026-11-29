@@ -62,11 +62,10 @@ RUN apt-get update \
 RUN rustup target add wasm32-unknown-unknown
 
 # 安装 Dioxus CLI（fullstack bundle 工具）。
-# **必须与 Cargo.lock 中 dioxus 库版本精确一致**（当前 0.7.9）：dx CLI 负责生成
-# wasm-bindgen 胶水，版本不匹配会报 "dx and dioxus versions are incompatible!"
-# 并在 bundle 阶段以 "Failed to generate wasm-bindgen bindings" 失败。`^0.7` 会
-# 可能解析到更新的 0.7.x，与锁定的库不兼容；故精确锁定。升级 dioxus 时同步改这里。
-RUN cargo install dioxus-cli --locked --version "=0.7.9" --no-default-features
+# **必须与 Cargo.lock 中 dioxus 库版本保持配套**：v0.7.11 为官方纯 CLI 补丁版，
+# 配套库版本为 dioxus 0.7.10（dx 负责生成 wasm-bindgen 胶水；锁定精确版本避免
+# 漂移到不兼容的 0.7.x / 0.8.x）。升级 dioxus 时同步改这里。
+RUN cargo install dioxus-cli --locked --version "=0.7.11" --no-default-features
 
 WORKDIR /workspace
 
@@ -124,7 +123,7 @@ RUN --mount=type=cache,id=rie-cargo-registry,target=/usr/local/cargo/registry \
     cargo fetch --locked \
  && cd crates/app && npm run build
 
-# dx bundle 自己去 registry.npmjs.org 下 esbuild（dioxus-cli 0.7.9 的 src/esbuild.rs 写死了地址和 0.27.3），
+# dx bundle 自己去 registry.npmjs.org 下 esbuild（dioxus-cli 0.7.11 的 src/esbuild.rs 仍写死了地址和 0.27.3），
 # 不走 NPM_CONFIG_REGISTRY。这里先用 npm 按同一个源取下来，放进 dx 的工具缓存目录，dx 看到就不再下载
 ENV DX_HOME=/opt/dx
 RUN arch=$(case "$(uname -m)" in x86_64) echo x64;; aarch64) echo arm64;; esac) \
