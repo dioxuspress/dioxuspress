@@ -380,6 +380,23 @@ pub fn current_heading(ids: &[String], offset: f64) -> Option<String> {
   }
 }
 
+/// 读取指定容器内首个 `<svg>` 元素的 `(outer_html, id_attr)`，用于将 Mermaid 已渲染的
+/// 矢量图快照到全屏检视层；容器或 `<svg>` 尚未挂载时返回 `None`。
+pub fn snapshot_child_svg(container_id: &str) -> Option<(String, Option<String>)> {
+  #[cfg(target_arch = "wasm32")]
+  {
+    let container = document()?.get_element_by_id(container_id)?;
+    let svg = container.query_selector("svg").ok()??;
+    let id = svg.get_attribute("id").filter(|s| !s.is_empty());
+    Some((svg.outer_html(), id))
+  }
+  #[cfg(not(target_arch = "wasm32"))]
+  {
+    let _ = container_id;
+    None
+  }
+}
+
 /// 页面标题。替代 `document::Title`：它在客户端经 eval 设置标题，严格 CSP 下会
 /// 崩溃。服务端仍交给 Dioxus 文档输出 `<title>`（不经 eval），客户端在
 /// effect 里用 web-sys 设置。与 `document::Title` 一样不渲染任何节点。

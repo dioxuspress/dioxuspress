@@ -1,20 +1,22 @@
-//! 双主题可缩放架构图查看器（[`ZoomableDiagram`]）。
+//! 文档图表与配图统一可缩放查看器（[`ZoomableDiagram`] / [`ZoomableMermaid`]）。
 //!
-//! 针对文档卷首与正文中的 `.light.<ext>` / `.dark.<ext>` 双主题配图：
-//! - 首屏内联卡片保留双主题自动切换（`dark:hidden` / `hidden dark:block`），SSR 与客户端首帧 DOM 完全一致。
-//! - 位于文档前部（`eager = true`）的架构图启用 `loading="eager"` 与 `fetchpriority="high"`，并为标准
-//!   `arch.light.*` 预置 `1600×1000` 固有宽高比以消除 CLS 并提升 LCP。
-//! - 点击（或回车/空格）弹出全屏检视层：支持滚轮无级缩放（`50%–400%`）、指针拖拽平移、双击切换放大、
-//!   浅色/深色主题预览切换、原图新标签打开以及 `Esc` / `+` / `-` / `0` 快捷键。
+//! 统一复用 [`LightboxModal`] 全屏检视壳：
+//! - 滚轮无级缩放（`50%–500%`）、鼠标/触控拖拽平移、双击切换 `180%`、`Esc`/`+`/`-`/`0` 快捷键。
+//! - [`ZoomableDiagram`] 同时支持双主题架构图（`.light.*` + `.dark.*`，含浅/深预览切换与
+//!   `arch.light.*` `1600×1000` 防 CLS 预置比例）和单主题文档配图（自动隐藏主题切换按钮）。
+//! - [`ZoomableMermaid`] 保留原 `pre.mermaid` 的 `dangerous_inner_html` 渲染与暗色模式自动重绘，
+//!   点击后经 `web-sys` 快照已渲染的矢量 `<svg>` 内联展示（完整保留 `<foreignObject>` 中文标签），
+//!   自动重写内部 ID 避免与页面原图冲突并解除 `max-width` 束缚。
 
 use dioxus::prelude::*;
 
-use crate::browser::{on_document_keydown, set_class, KeyListener};
+use crate::browser::{on_document_keydown, set_class, snapshot_child_svg, KeyListener};
 
 const MIN_SCALE: f64 = 0.5;
-const MAX_SCALE: f64 = 4.0;
+const MAX_SCALE: f64 = 5.0;
 const ZOOM_STEP: f64 = 1.25;
 const DOUBLE_CLICK_SCALE: f64 = 1.8;
+const MERMAID_MODAL_MIN_WIDTH: f64 = 640.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ThemeOverride {
@@ -61,22 +63,227 @@ pub(crate) fn arch_intrinsic_size(src: &str) -> Option<(u32, u32)> {
   .then_some((1600, 1000))
 }
 
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+  let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+  for &b in bytes {
+    hash ^= u64::from(b);
+    hash = hash.wrapping_mul(0x0100_0000_01b3);
+  }
+  hash
+}
+
+fn escape_markup(s: &str) -> String {
+  let mut out = String::with_capacity(s.len());
+  for ch in s.chars() {
+    match ch {
+      '&' => out.push_str("&amp;"),
+      '<' => out.push_str("&lt;"),
+      '>' => out.push_str("&gt;"),
+      _ => out.push(ch),
+    }
+  }
+  out
+}
+
+/// 从 Mermaid 源码首条非注释指令推断图种标题，用于检视层标题与无障碍标签。
+pub(crate) fn mermaid_caption(code_text: &str) -> &'static str {
+  let header = code_text
+    .lines()
+    .map(str::trim)
+    .find(|line| !line.is_empty() && !line.starts_with("%%"))
+    .unwrap_or("");
+  let head = header.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+  if head.starts_with("sequencediagram") {
+    "Mermaid 时序图"
+  } else if head == "flowchart" || head == "graph" {
+    "Mermaid 流程图"
+  } else if head.starts_with("statediagram") {
+    "Mermaid 状态图"
+  } else if head.starts_with("classdiagram") {
+    "Mermaid 类图"
+  } else if head.starts_with("erdiagram") {
+    "Mermaid 实体关系图"
+  } else if head == "gantt" {
+    "Mermaid 甘特图"
+  } else if head == "mindmap" {
+    "Mermaid 思维导图"
+  } else if head.starts_with("architecture") {
+    "Mermaid 架构图"
+  } else if head.starts_with("gitgraph") {
+    "Mermaid Git 分支图"
+  } else if head == "timeline" {
+    "Mermaid 时间线"
+  } else if head == "pie" || head.starts_with("xychart") || head.starts_with("quadrant") {
+    "Mermaid 数据图表"
+  } else {
+    "Mermaid 图表"
+  }
+}
+
+/// 从 `<svg ...>` 开头标签中解析 `viewBox="x y w h"` 的 `(w, h)`。
+fn parse_svg_viewbox(open_tag: &str) -> Option<(f64, f64)> {
+  let lower = open_tag.to_ascii_lowercase();
+  let mut search_from = 0usize;
+  while let Some(rel) = lower[search_from..].find("viewbox") {
+    let idx = search_from + rel;
+    let prev_ok = idx == 0 || open_tag.as_bytes()[idx - 1].is_ascii_whitespace();
+    let after = idx + "viewbox".len();
+    search_from = after;
+    if !prev_ok {
+      continue;
+    }
+    let rest = open_tag[after..].trim_start();
+    let Some(rest) = rest.strip_prefix('=') else { continue };
+    let rest = rest.trim_start();
+    let mut chars = rest.chars();
+    let quote = match chars.next() {
+      Some(q @ ('"' | '\'')) => q,
+      _ => continue,
+    };
+    let val = chars.as_str().split(quote).next()?;
+    let nums: Vec<f64> = val
+      .split(|c: char| c.is_ascii_whitespace() || c == ',')
+      .filter(|s| !s.is_empty())
+      .filter_map(|s| s.parse::<f64>().ok())
+      .collect();
+    if nums.len() == 4
+      && nums[2].is_finite()
+      && nums[3].is_finite()
+      && nums[2] > 0.0
+      && nums[3] > 0.0
+    {
+      return Some((nums[2], nums[3]));
+    }
+  }
+  None
+}
+
+/// 从 `<svg ...>` 开头标签里移除指定属性（仅匹配空白边界后的完整属性名，避免误伤 `stroke-width`）。
+fn strip_svg_attr(open_tag: &str, attr_name: &str) -> String {
+  let bytes = open_tag.as_bytes();
+  let mut out = String::with_capacity(open_tag.len());
+  let mut i = 0usize;
+  while i < bytes.len() {
+    if bytes[i].is_ascii_whitespace() {
+      let ws_start = i;
+      while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+      }
+      let name_start = i;
+      while i < bytes.len()
+        && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b':')
+      {
+        i += 1;
+      }
+      let name = &open_tag[name_start..i];
+      if name.eq_ignore_ascii_case(attr_name) {
+        let mut j = i;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+          j += 1;
+        }
+        if j < bytes.len() && bytes[j] == b'=' {
+          j += 1;
+          while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+          }
+          if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
+            let quote = bytes[j];
+            j += 1;
+            while j < bytes.len() && bytes[j] != quote {
+              j += 1;
+            }
+            if j < bytes.len() {
+              j += 1;
+            }
+          } else {
+            while j < bytes.len() && !bytes[j].is_ascii_whitespace() {
+              j += 1;
+            }
+          }
+          i = j;
+          continue;
+        }
+      }
+      out.push_str(&open_tag[ws_start..i]);
+    } else {
+      let Some(ch) = open_tag[i..].chars().next() else { break };
+      out.push(ch);
+      i += ch.len_utf8();
+    }
+  }
+  out
+}
+
+/// 将 Mermaid 渲染出的原始 `<svg>` 加工为适合全屏缩放检视层的内联 SVG：
+/// 1. 给根 `id` 及所有内部 `#id` / `marker` 引用追加 `-zoom` 后缀，避免与正文原 `<svg>` 冲突；
+/// 2. 剥离根标签上的 `style`/`width`/`height` 约束，按 `viewBox` 宽高比赋予自适应全屏基线尺寸。
+pub(crate) fn prepare_mermaid_svg_for_lightbox(raw_svg: &str, orig_id: Option<&str>) -> String {
+  let deduped = match orig_id.filter(|id| !id.is_empty()) {
+    Some(id) => raw_svg.replace(id, &format!("{id}-zoom")),
+    None => raw_svg.to_string(),
+  };
+  let Some(open_end) = deduped.find('>') else {
+    return deduped;
+  };
+  let open_tag = &deduped[..open_end];
+  let rest = &deduped[open_end..];
+  let viewbox = parse_svg_viewbox(open_tag);
+  let cleaned =
+    strip_svg_attr(&strip_svg_attr(&strip_svg_attr(open_tag, "style"), "width"), "height");
+
+  let sizing = if let Some((vb_w, vb_h)) = viewbox {
+    let target_w = vb_w.max(MERMAID_MODAL_MIN_WIDTH);
+    let target_h = target_w * (vb_h / vb_w);
+    let aspect = vb_w / vb_h;
+    format!(
+      r#" width="{target_w:.1}" height="{target_h:.1}" style="width: min({target_w:.1}px, 88vw, calc(76vh * {aspect:.6})); height: auto; aspect-ratio: {vb_w:.3} / {vb_h:.3}; display: block;""#
+    )
+  } else {
+    r#" style="max-width: 88vw; max-height: 76vh; width: auto; height: auto; display: block;""#
+      .to_string()
+  };
+
+  format!("{cleaned}{sizing}{rest}")
+}
+
+fn zoom_hint_badge(label: &str) -> Element {
+  rsx! {
+    span {
+      "aria-hidden": "true",
+      class: "pointer-events-none absolute top-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-slate-900/75 dark:bg-slate-800/85 px-3 py-1 text-xs font-medium text-white shadow-md backdrop-blur-sm opacity-85 sm:opacity-0 sm:group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity",
+      svg {
+        class: "w-3.5 h-3.5",
+        fill: "none",
+        stroke: "currentColor",
+        view_box: "0 0 24 24",
+        path {
+          stroke_linecap: "round",
+          stroke_linejoin: "round",
+          stroke_width: "2",
+          d: "M21 21l-4.35-4.35M11 18a7 7 0 100-14 7 7 0 000 14zm0-10v6m-3-3h6",
+        }
+      }
+      "{label}"
+    }
+  }
+}
+
+/// 公共全屏缩放与平移检视层：仅在 `open()` 为 `true` 时挂载，卸载时自动恢复页面滚动并移除键盘监听。
 #[component]
-pub fn ZoomableDiagram(
-  light_src: String,
-  dark_src: String,
-  alt: String,
-  title: String,
-  #[props(default)] eager: bool,
+fn LightboxModal(
+  mut open: Signal<bool>,
+  caption: String,
+  aria_label: String,
+  #[props(default)] toolbar_leading: Option<Element>,
+  #[props(default)] toolbar_trailing: Option<Element>,
+  children: Element,
 ) -> Element {
-  let mut open = use_signal(|| false);
   let mut scale = use_signal(|| 1.0_f64);
   let mut tx = use_signal(|| 0.0_f64);
   let mut ty = use_signal(|| 0.0_f64);
   // (pointer_start_x, pointer_start_y, origin_tx, origin_ty)
   let mut drag_origin = use_signal(|| None::<(f64, f64, f64, f64)>);
   let mut drag_moved = use_signal(|| false);
-  let mut theme_mode = use_signal(|| ThemeOverride::FollowSite);
   let mut key_listener = use_signal(|| None::<KeyListener>);
 
   use_drop(move || {
@@ -84,64 +291,265 @@ pub fn ZoomableDiagram(
   });
 
   use_effect(move || {
-    let is_open = open();
-    set_class(false, "overflow-hidden", is_open);
-    if is_open {
-      key_listener.set(Some(on_document_keydown(move |key, ctrl_or_meta| match key {
-        "Escape" => {
-          open.set(false);
-          drag_origin.set(None);
-          true
-        }
-        "+" | "=" if !ctrl_or_meta => {
-          let next = step_zoom(*scale.peek(), true);
-          scale.set(next);
-          true
-        }
-        "-" | "_" if !ctrl_or_meta => {
-          let next = step_zoom(*scale.peek(), false);
-          scale.set(next);
-          true
-        }
-        "0" if !ctrl_or_meta => {
-          scale.set(1.0);
-          tx.set(0.0);
-          ty.set(0.0);
-          true
-        }
-        _ => false,
-      })));
-    } else {
-      key_listener.set(None);
-    }
+    set_class(false, "overflow-hidden", true);
+    key_listener.set(Some(on_document_keydown(move |key, ctrl_or_meta| match key {
+      "Escape" => {
+        open.set(false);
+        drag_origin.set(None);
+        true
+      }
+      "+" | "=" if !ctrl_or_meta => {
+        let next = step_zoom(*scale.peek(), true);
+        scale.set(next);
+        true
+      }
+      "-" | "_" if !ctrl_or_meta => {
+        let next = step_zoom(*scale.peek(), false);
+        scale.set(next);
+        true
+      }
+      "0" if !ctrl_or_meta => {
+        scale.set(1.0);
+        tx.set(0.0);
+        ty.set(0.0);
+        true
+      }
+      _ => false,
+    })));
   });
 
-  let open_viewer = move || {
-    let mut scale = scale;
-    let mut tx = tx;
-    let mut ty = ty;
-    let mut drag_origin = drag_origin;
-    let mut drag_moved = drag_moved;
-    let mut theme_mode = theme_mode;
-    let mut open = open;
-    scale.set(1.0);
-    tx.set(0.0);
-    ty.set(0.0);
-    drag_origin.set(None);
-    drag_moved.set(false);
+  let pct = (scale() * 100.0).round() as i32;
+
+  rsx! {
+    div {
+      role: "dialog",
+      "aria-modal": "true",
+      "aria-label": "{aria_label}",
+      class: "fixed inset-0 z-50 flex flex-col bg-slate-950/88 backdrop-blur-md select-none",
+      onwheel: move |e: WheelEvent| {
+        e.prevent_default();
+        let dy = e.delta().strip_units().y;
+        if dy.abs() > f64::EPSILON {
+          let factor = if dy < 0.0 { 1.12 } else { 1.0 / 1.12 };
+          scale.set(clamp_scale(scale() * factor));
+        }
+      },
+      // 顶部工具栏
+      div {
+        class: "flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3 border-b border-white/10 bg-slate-950/70 text-slate-200",
+        onclick: move |e| e.stop_propagation(),
+        p { class: "min-w-0 flex-1 truncate text-xs sm:text-sm font-medium text-slate-200",
+          "{caption}"
+        }
+        div { class: "flex items-center gap-1.5 sm:gap-2 text-xs",
+          if let Some(leading) = toolbar_leading {
+            {leading}
+          }
+          div { class: "inline-flex items-center rounded-lg border border-white/15 bg-white/5 overflow-hidden",
+            button {
+              r#type: "button",
+              "aria-label": "缩小",
+              class: "px-2.5 py-1.5 hover:bg-white/15 text-slate-200 font-semibold transition-colors",
+              onclick: move |_| scale.set(step_zoom(scale(), false)),
+              "−"
+            }
+            button {
+              r#type: "button",
+              "aria-label": "重置缩放比例",
+              class: "min-w-[3.5rem] px-2 py-1.5 hover:bg-white/15 text-center font-mono text-slate-100 transition-colors",
+              onclick: move |_| {
+                scale.set(1.0);
+                tx.set(0.0);
+                ty.set(0.0);
+              },
+              "{pct}%"
+            }
+            button {
+              r#type: "button",
+              "aria-label": "放大",
+              class: "px-2.5 py-1.5 hover:bg-white/15 text-slate-200 font-semibold transition-colors",
+              onclick: move |_| scale.set(step_zoom(scale(), true)),
+              "+"
+            }
+          }
+          button {
+            r#type: "button",
+            class: "hidden sm:inline-flex rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 px-2.5 py-1.5 font-medium text-slate-200 transition-colors",
+            onclick: move |_| {
+              scale.set(1.0);
+              tx.set(0.0);
+              ty.set(0.0);
+            },
+            "重置"
+          }
+          if let Some(trailing) = toolbar_trailing {
+            {trailing}
+          }
+          button {
+            r#type: "button",
+            "aria-label": "关闭预览",
+            class: "rounded-lg border border-white/15 bg-white/10 hover:bg-white/20 px-2.5 py-1.5 font-semibold text-white transition-colors",
+            onclick: move |_| {
+              open.set(false);
+              drag_origin.set(None);
+            },
+            "✕"
+          }
+        }
+      }
+      // 画布舞台：拖拽平移、双击切换放大、点击空白处关闭
+      div {
+        class: if drag_origin().is_some() {
+          "relative flex-1 overflow-hidden flex items-center justify-center p-4 sm:p-8 cursor-grabbing"
+        } else {
+          "relative flex-1 overflow-hidden flex items-center justify-center p-4 sm:p-8 cursor-grab"
+        },
+        style: "touch-action: none;",
+        onpointerdown: move |e: PointerEvent| {
+          let coords = e.client_coordinates();
+          drag_origin.set(Some((coords.x, coords.y, tx(), ty())));
+          drag_moved.set(false);
+        },
+        onpointermove: move |e: PointerEvent| {
+          if let Some((sx, sy, ox, oy)) = drag_origin() {
+            let coords = e.client_coordinates();
+            let dx = coords.x - sx;
+            let dy = coords.y - sy;
+            if dx.hypot(dy) > 4.0 {
+              drag_moved.set(true);
+            }
+            tx.set(ox + dx);
+            ty.set(oy + dy);
+          }
+        },
+        onpointerup: move |_| {
+          drag_origin.set(None);
+        },
+        onpointercancel: move |_| {
+          drag_origin.set(None);
+        },
+        onclick: move |_| {
+          if !drag_moved() {
+            open.set(false);
+          }
+        },
+        div {
+          style: "transform: translate3d({tx():.1}px, {ty():.1}px, 0) scale({scale():.3}); transform-origin: center center;",
+          class: if drag_origin().is_some() {
+            ""
+          } else {
+            "transition-transform duration-75 ease-out"
+          },
+          onclick: move |e| e.stop_propagation(),
+          ondoubleclick: move |e| {
+            e.stop_propagation();
+            if (scale() - 1.0).abs() < 0.05 {
+              scale.set(DOUBLE_CLICK_SCALE);
+            } else {
+              scale.set(1.0);
+              tx.set(0.0);
+              ty.set(0.0);
+            }
+          },
+          {children}
+        }
+      }
+      // 底部操作提示
+      div {
+        class: "pointer-events-none pb-3 text-center text-[11px] text-slate-400",
+        "滚轮缩放 · 拖拽平移 · 双击切换 180% · 按 Esc 关闭"
+      }
+    }
+  }
+}
+
+/// 可缩放图片查看器：传入 `dark_src` 时为双主题架构图模式，省略或为空时为单主题文档配图模式。
+#[component]
+pub fn ZoomableDiagram(
+  light_src: String,
+  #[props(into, default)] dark_src: Option<String>,
+  alt: String,
+  title: String,
+  #[props(default)] eager: bool,
+) -> Element {
+  let mut open = use_signal(|| false);
+  let mut theme_mode = use_signal(|| ThemeOverride::FollowSite);
+
+  let dark_src = dark_src.filter(|s| !s.is_empty());
+  let is_dual = dark_src.is_some();
+
+  let mut open_viewer = move || {
     theme_mode.set(ThemeOverride::FollowSite);
     open.set(true);
   };
 
-  let size = arch_intrinsic_size(&light_src);
+  let size = if is_dual { arch_intrinsic_size(&light_src) } else { None };
   let loading_attr = if eager { "eager" } else { "lazy" };
   let aria_open = if alt.is_empty() {
-    "放大查看架构图".to_string()
-  } else {
+    if is_dual {
+      "放大查看架构图".to_string()
+    } else {
+      "放大查看图片".to_string()
+    }
+  } else if is_dual {
     format!("放大查看架构图：{alt}")
+  } else {
+    format!("放大查看图片：{alt}")
   };
   let caption = if !title.is_empty() { title.clone() } else { alt.clone() };
-  let pct = (scale() * 100.0).round() as i32;
+  let card_class = if is_dual {
+    "group relative rounded-2xl overflow-hidden shadow-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/40 cursor-zoom-in focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+  } else {
+    "group relative w-fit max-w-full mx-auto rounded-2xl overflow-hidden shadow-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/40 cursor-zoom-in focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+  };
+
+  let toolbar_leading = is_dual.then(|| {
+    rsx! {
+      button {
+        r#type: "button",
+        class: "rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 px-2.5 py-1.5 font-medium text-slate-200 transition-colors",
+        onclick: move |_| theme_mode.set(theme_mode().next()),
+        "{theme_mode().label()}"
+      }
+    }
+  });
+
+  let toolbar_trailing = Some(match (dark_src.as_deref(), theme_mode()) {
+    (Some(dark), ThemeOverride::FollowSite) => rsx! {
+      a {
+        href: "{light_src}",
+        target: "_blank",
+        rel: "noopener",
+        class: "dark:hidden rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 px-2.5 py-1.5 font-medium text-slate-200 no-underline transition-colors",
+        "原图 ↗"
+      }
+      a {
+        href: "{dark}",
+        target: "_blank",
+        rel: "noopener",
+        class: "hidden dark:inline-flex rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 px-2.5 py-1.5 font-medium text-slate-200 no-underline transition-colors",
+        "原图 ↗"
+      }
+    },
+    (Some(dark), ThemeOverride::Dark) => rsx! {
+      a {
+        href: "{dark}",
+        target: "_blank",
+        rel: "noopener",
+        class: "rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 px-2.5 py-1.5 font-medium text-slate-200 no-underline transition-colors",
+        "原图 ↗"
+      }
+    },
+    _ => rsx! {
+      a {
+        href: "{light_src}",
+        target: "_blank",
+        rel: "noopener",
+        class: "rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 px-2.5 py-1.5 font-medium text-slate-200 no-underline transition-colors",
+        "原图 ↗"
+      }
+    },
+  });
 
   rsx! {
     figure { class: "not-prose my-8",
@@ -149,7 +557,7 @@ pub fn ZoomableDiagram(
         role: "button",
         tabindex: "0",
         "aria-label": "{aria_open}",
-        class: "group relative rounded-2xl overflow-hidden shadow-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/40 cursor-zoom-in focus:outline-none focus-visible:ring-2 focus-visible:ring-primary",
+        class: "{card_class}",
         onclick: move |_| open_viewer(),
         onkeydown: move |e: KeyboardEvent| {
           let k = e.key();
@@ -158,43 +566,37 @@ pub fn ZoomableDiagram(
             open_viewer();
           }
         },
-        img {
-          src: "{light_src}",
-          alt: "{alt}",
-          width: if let Some((w, _)) = size { "{w}" },
-          height: if let Some((_, h)) = size { "{h}" },
-          loading: "{loading_attr}",
-          fetchpriority: if eager { "high" },
-          decoding: "async",
-          class: "dark:hidden w-full h-auto block mx-auto select-none",
-        }
-        img {
-          src: "{dark_src}",
-          alt: "{alt}",
-          width: if let Some((w, _)) = size { "{w}" },
-          height: if let Some((_, h)) = size { "{h}" },
-          loading: "{loading_attr}",
-          fetchpriority: if eager { "high" },
-          decoding: "async",
-          class: "hidden dark:block w-full h-auto block mx-auto select-none",
-        }
-        span {
-          "aria-hidden": "true",
-          class: "pointer-events-none absolute top-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-slate-900/75 dark:bg-slate-800/85 px-3 py-1 text-xs font-medium text-white shadow-md backdrop-blur-sm opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity",
-          svg {
-            class: "w-3.5 h-3.5",
-            fill: "none",
-            stroke: "currentColor",
-            view_box: "0 0 24 24",
-            path {
-              stroke_linecap: "round",
-              stroke_linejoin: "round",
-              stroke_width: "2",
-              d: "M21 21l-4.35-4.35M11 18a7 7 0 100-14 7 7 0 000 14zm0-10v6m-3-3h6",
-            }
+        if let Some(dark) = dark_src.as_deref() {
+          img {
+            src: "{light_src}",
+            alt: "{alt}",
+            width: if let Some((w, _)) = size { "{w}" },
+            height: if let Some((_, h)) = size { "{h}" },
+            loading: "{loading_attr}",
+            fetchpriority: if eager { "high" },
+            decoding: "async",
+            class: "dark:hidden w-full h-auto block mx-auto select-none",
           }
-          "放大检视"
+          img {
+            src: "{dark}",
+            alt: "{alt}",
+            width: if let Some((w, _)) = size { "{w}" },
+            height: if let Some((_, h)) = size { "{h}" },
+            loading: "{loading_attr}",
+            fetchpriority: if eager { "high" },
+            decoding: "async",
+            class: "hidden dark:block w-full h-auto block mx-auto select-none",
+          }
+        } else {
+          img {
+            src: "{light_src}",
+            alt: "{alt}",
+            loading: "{loading_attr}",
+            decoding: "async",
+            class: "max-w-full h-auto block mx-auto select-none",
+          }
         }
+        {zoom_hint_badge("放大检视")}
       }
       if !title.is_empty() {
         figcaption { class: "text-center text-sm text-slate-500 dark:text-slate-400 mt-3 italic",
@@ -203,210 +605,125 @@ pub fn ZoomableDiagram(
       }
 
       if open() {
-        div {
-          role: "dialog",
-          "aria-modal": "true",
-          "aria-label": "{aria_open}",
-          class: "fixed inset-0 z-50 flex flex-col bg-slate-950/88 backdrop-blur-md select-none",
-          onwheel: move |e: WheelEvent| {
+        LightboxModal {
+          open,
+          caption,
+          aria_label: aria_open.clone(),
+          toolbar_leading,
+          toolbar_trailing,
+          match (dark_src.as_deref(), theme_mode()) {
+            (Some(dark), ThemeOverride::FollowSite) => rsx! {
+              img {
+                src: "{light_src}",
+                alt: "{alt}",
+                draggable: "false",
+                class: "dark:hidden max-w-[92vw] max-h-[82vh] w-auto h-auto rounded-xl shadow-2xl pointer-events-none select-none",
+              }
+              img {
+                src: "{dark}",
+                alt: "{alt}",
+                draggable: "false",
+                class: "hidden dark:block max-w-[92vw] max-h-[82vh] w-auto h-auto rounded-xl shadow-2xl pointer-events-none select-none",
+              }
+            },
+            (Some(dark), ThemeOverride::Dark) => rsx! {
+              img {
+                src: "{dark}",
+                alt: "{alt}",
+                draggable: "false",
+                class: "max-w-[92vw] max-h-[82vh] w-auto h-auto rounded-xl shadow-2xl pointer-events-none select-none",
+              }
+            },
+            _ => rsx! {
+              img {
+                src: "{light_src}",
+                alt: "{alt}",
+                draggable: "false",
+                class: "max-w-[92vw] max-h-[82vh] w-auto h-auto rounded-xl shadow-2xl pointer-events-none select-none",
+              }
+            },
+          }
+        }
+      }
+    }
+  }
+}
+
+fn try_open_mermaid_viewer(
+  pre_id: &str,
+  mut svg_snapshot: Signal<Option<String>>,
+  mut open: Signal<bool>,
+) {
+  if let Some((raw_svg, orig_id)) = snapshot_child_svg(pre_id) {
+    let prepared = prepare_mermaid_svg_for_lightbox(&raw_svg, orig_id.as_deref());
+    svg_snapshot.set(Some(prepared));
+    open.set(true);
+  }
+}
+
+/// 可缩放 Mermaid 图表卡片：正文内保留原生 `pre.mermaid` 渐进渲染与暗色重绘，
+/// 点击后以矢量 `<svg>` 形式弹出全屏无级缩放与拖拽平移检视层。
+#[component]
+pub fn ZoomableMermaid(code_text: String, #[props(default)] block_id: Option<String>) -> Element {
+  let open = use_signal(|| false);
+  let svg_snapshot = use_signal(|| None::<String>);
+
+  let bid = block_id.unwrap_or_default();
+  let has_bid = !bid.is_empty();
+  let pre_id = if has_bid {
+    format!("mermaid-pre-{bid}")
+  } else {
+    format!("mermaid-pre-{:016x}", fnv1a_64(code_text.as_bytes()))
+  };
+  let caption = mermaid_caption(&code_text);
+  let aria_open = format!("放大查看{caption}");
+  let escaped_src = escape_markup(&code_text);
+
+  let pre_id_click = pre_id.clone();
+  let pre_id_key = pre_id.clone();
+
+  rsx! {
+    div {
+      id: if has_bid { "{bid}" },
+      "data-block-id": if has_bid { "{bid}" },
+      class: "not-prose my-6",
+      div {
+        role: "button",
+        tabindex: "0",
+        "aria-label": "{aria_open}",
+        class: "group relative rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 cursor-zoom-in focus:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors hover:border-slate-300 dark:hover:border-slate-700",
+        onclick: move |_| try_open_mermaid_viewer(&pre_id_click, svg_snapshot, open),
+        onkeydown: move |e: KeyboardEvent| {
+          let k = e.key();
+          if k == Key::Enter || k == Key::Character(" ".to_string()) {
             e.prevent_default();
-            let dy = e.delta().strip_units().y;
-            if dy.abs() > f64::EPSILON {
-              let factor = if dy < 0.0 { 1.12 } else { 1.0 / 1.12 };
-              scale.set(clamp_scale(scale() * factor));
-            }
-          },
-          // 顶部工具栏
-          div {
-            class: "flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3 border-b border-white/10 bg-slate-950/70 text-slate-200",
-            onclick: move |e| e.stop_propagation(),
-            p { class: "min-w-0 flex-1 truncate text-xs sm:text-sm font-medium text-slate-200",
-              "{caption}"
-            }
-            div { class: "flex items-center gap-1.5 sm:gap-2 text-xs",
-              button {
-                r#type: "button",
-                class: "rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 px-2.5 py-1.5 font-medium text-slate-200 transition-colors",
-                onclick: move |_| theme_mode.set(theme_mode().next()),
-                "{theme_mode().label()}"
-              }
-              div { class: "inline-flex items-center rounded-lg border border-white/15 bg-white/5 overflow-hidden",
-                button {
-                  r#type: "button",
-                  "aria-label": "缩小",
-                  class: "px-2.5 py-1.5 hover:bg-white/15 text-slate-200 font-semibold transition-colors",
-                  onclick: move |_| scale.set(step_zoom(scale(), false)),
-                  "−"
-                }
-                button {
-                  r#type: "button",
-                  "aria-label": "重置缩放比例",
-                  class: "min-w-[3.5rem] px-2 py-1.5 hover:bg-white/15 text-center font-mono text-slate-100 transition-colors",
-                  onclick: move |_| {
-                    scale.set(1.0);
-                    tx.set(0.0);
-                    ty.set(0.0);
-                  },
-                  "{pct}%"
-                }
-                button {
-                  r#type: "button",
-                  "aria-label": "放大",
-                  class: "px-2.5 py-1.5 hover:bg-white/15 text-slate-200 font-semibold transition-colors",
-                  onclick: move |_| scale.set(step_zoom(scale(), true)),
-                  "+"
-                }
-              }
-              button {
-                r#type: "button",
-                class: "hidden sm:inline-flex rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 px-2.5 py-1.5 font-medium text-slate-200 transition-colors",
-                onclick: move |_| {
-                  scale.set(1.0);
-                  tx.set(0.0);
-                  ty.set(0.0);
-                },
-                "重置"
-              }
-              match theme_mode() {
-                ThemeOverride::FollowSite => rsx! {
-                  a {
-                    href: "{light_src}",
-                    target: "_blank",
-                    rel: "noopener",
-                    class: "dark:hidden rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 px-2.5 py-1.5 font-medium text-slate-200 no-underline transition-colors",
-                    "原图 ↗"
-                  }
-                  a {
-                    href: "{dark_src}",
-                    target: "_blank",
-                    rel: "noopener",
-                    class: "hidden dark:inline-flex rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 px-2.5 py-1.5 font-medium text-slate-200 no-underline transition-colors",
-                    "原图 ↗"
-                  }
-                },
-                ThemeOverride::Light => rsx! {
-                  a {
-                    href: "{light_src}",
-                    target: "_blank",
-                    rel: "noopener",
-                    class: "rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 px-2.5 py-1.5 font-medium text-slate-200 no-underline transition-colors",
-                    "原图 ↗"
-                  }
-                },
-                ThemeOverride::Dark => rsx! {
-                  a {
-                    href: "{dark_src}",
-                    target: "_blank",
-                    rel: "noopener",
-                    class: "rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 px-2.5 py-1.5 font-medium text-slate-200 no-underline transition-colors",
-                    "原图 ↗"
-                  }
-                },
-              }
-              button {
-                r#type: "button",
-                "aria-label": "关闭预览",
-                class: "rounded-lg border border-white/15 bg-white/10 hover:bg-white/20 px-2.5 py-1.5 font-semibold text-white transition-colors",
-                onclick: move |_| {
-                  open.set(false);
-                  drag_origin.set(None);
-                },
-                "✕"
-              }
-            }
+            try_open_mermaid_viewer(&pre_id_key, svg_snapshot, open);
           }
-          // 画布舞台：拖拽平移、双击切换放大、点击空白处关闭
-          div {
-            class: if drag_origin().is_some() {
-              "relative flex-1 overflow-hidden flex items-center justify-center p-4 sm:p-8 cursor-grabbing"
-            } else {
-              "relative flex-1 overflow-hidden flex items-center justify-center p-4 sm:p-8 cursor-grab"
-            },
-            style: "touch-action: none;",
-            onpointerdown: move |e: PointerEvent| {
-              let coords = e.client_coordinates();
-              drag_origin.set(Some((coords.x, coords.y, tx(), ty())));
-              drag_moved.set(false);
-            },
-            onpointermove: move |e: PointerEvent| {
-              if let Some((sx, sy, ox, oy)) = drag_origin() {
-                let coords = e.client_coordinates();
-                let dx = coords.x - sx;
-                let dy = coords.y - sy;
-                if dx.hypot(dy) > 4.0 {
-                  drag_moved.set(true);
-                }
-                tx.set(ox + dx);
-                ty.set(oy + dy);
-              }
-            },
-            onpointerup: move |_| {
-              drag_origin.set(None);
-            },
-            onpointercancel: move |_| {
-              drag_origin.set(None);
-            },
-            onclick: move |_| {
-              if !drag_moved() {
-                open.set(false);
-              }
-            },
+        },
+        div { class: "overflow-x-auto p-6",
+          // 内容走 dangerous_inner_html：mermaid / Prism 会改写块内节点，Dioxus 不能跟踪
+          // 这些子节点，否则 hydration 找不到自己的标记而崩掉（之后整页的事件都失效）。
+          // mermaid 给 svg 的是 width="100%" 加 max-width：pre 要占满整行，svg 才按自身宽度显示，
+          // 否则 flex 里的 pre 收缩到内容宽度，与 svg 的 100% 互相依赖，图被压得很小。
+          pre {
+            id: "{pre_id}",
+            class: "mermaid w-full [&>svg]:mx-auto",
+            dangerous_inner_html: "{escaped_src}",
+          }
+        }
+        {zoom_hint_badge("放大检视")}
+      }
+
+      if open() {
+        if let Some(svg_html) = svg_snapshot() {
+          LightboxModal {
+            open,
+            caption: caption.to_string(),
+            aria_label: aria_open.clone(),
             div {
-              style: "transform: translate3d({tx():.1}px, {ty():.1}px, 0) scale({scale():.3}); transform-origin: center center;",
-              class: if drag_origin().is_some() {
-                ""
-              } else {
-                "transition-transform duration-75 ease-out"
-              },
-              onclick: move |e| e.stop_propagation(),
-              ondoubleclick: move |e| {
-                e.stop_propagation();
-                if (scale() - 1.0).abs() < 0.05 {
-                  scale.set(DOUBLE_CLICK_SCALE);
-                } else {
-                  scale.set(1.0);
-                  tx.set(0.0);
-                  ty.set(0.0);
-                }
-              },
-              match theme_mode() {
-                ThemeOverride::FollowSite => rsx! {
-                  img {
-                    src: "{light_src}",
-                    alt: "{alt}",
-                    draggable: "false",
-                    class: "dark:hidden max-w-[92vw] max-h-[82vh] w-auto h-auto rounded-xl shadow-2xl pointer-events-none select-none",
-                  }
-                  img {
-                    src: "{dark_src}",
-                    alt: "{alt}",
-                    draggable: "false",
-                    class: "hidden dark:block max-w-[92vw] max-h-[82vh] w-auto h-auto rounded-xl shadow-2xl pointer-events-none select-none",
-                  }
-                },
-                ThemeOverride::Light => rsx! {
-                  img {
-                    src: "{light_src}",
-                    alt: "{alt}",
-                    draggable: "false",
-                    class: "max-w-[92vw] max-h-[82vh] w-auto h-auto rounded-xl shadow-2xl pointer-events-none select-none",
-                  }
-                },
-                ThemeOverride::Dark => rsx! {
-                  img {
-                    src: "{dark_src}",
-                    alt: "{alt}",
-                    draggable: "false",
-                    class: "max-w-[92vw] max-h-[82vh] w-auto h-auto rounded-xl shadow-2xl pointer-events-none select-none",
-                  }
-                },
-              }
+              class: "rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80 shadow-2xl p-5 sm:p-8 pointer-events-none select-none",
+              dangerous_inner_html: "{svg_html}",
             }
-          }
-          // 底部操作提示
-          div {
-            class: "pointer-events-none pb-3 text-center text-[11px] text-slate-400",
-            "滚轮缩放 · 拖拽平移 · 双击切换 180% · 按 Esc 关闭"
           }
         }
       }
@@ -436,5 +753,37 @@ mod tests {
     assert!((z_in - 1.25).abs() < 1e-6);
     let z_out = step_zoom(z_in, false);
     assert!((z_out - 1.0).abs() < 1e-6);
+  }
+
+  #[test]
+  fn mermaid_caption_detects_common_diagram_kinds() {
+    assert_eq!(mermaid_caption("flowchart LR\n  A --> B"), "Mermaid 流程图");
+    assert_eq!(mermaid_caption("%% comment\nsequenceDiagram\n  A->>B: hi"), "Mermaid 时序图");
+    assert_eq!(mermaid_caption("stateDiagram-v2\n  [*] --> S1"), "Mermaid 状态图");
+    assert_eq!(mermaid_caption("architecture-beta\n  service api"), "Mermaid 架构图");
+    assert_eq!(mermaid_caption("unknownDiagram\n  foo"), "Mermaid 图表");
+  }
+
+  #[test]
+  fn prepare_mermaid_svg_dedups_ids_and_unconstrains_sizing() {
+    let raw = r#"<svg id="mermaid-42" width="100%" style="max-width: 1200px; min-width: 560px;" stroke-width="2" viewBox="0 0 1400 420" xmlns="http://www.w3.org/2000/svg"><style>#mermaid-42 .node{fill:#fff;}</style><g><marker id="mermaid-42_point"></marker><path marker-end="url(#mermaid-42_point)" /></g></svg>"#;
+    let prepared = prepare_mermaid_svg_for_lightbox(raw, Some("mermaid-42"));
+    assert!(prepared.contains(r#"id="mermaid-42-zoom""#), "{prepared}");
+    assert!(prepared.contains("#mermaid-42-zoom .node"), "{prepared}");
+    assert!(prepared.contains(r#"id="mermaid-42-zoom_point""#), "{prepared}");
+    assert!(prepared.contains(r#"url(#mermaid-42-zoom_point)"#), "{prepared}");
+    assert!(prepared.contains(r#"stroke-width="2""#), "must keep stroke-width: {prepared}");
+    assert!(!prepared.contains("max-width: 1200px"), "{prepared}");
+    assert!(!prepared.contains("min-width: 560px"), "{prepared}");
+    assert!(prepared.contains(r#"width="1400.0" height="420.0""#), "{prepared}");
+    assert!(prepared.contains("width: min(1400.0px, 88vw, calc(76vh * 3.333333))"), "{prepared}");
+  }
+
+  #[test]
+  fn prepare_mermaid_svg_scales_small_diagrams_to_readable_floor() {
+    let raw = r#"<svg id="m1" viewBox="0 0 320 160"><rect width="320" height="160"/></svg>"#;
+    let prepared = prepare_mermaid_svg_for_lightbox(raw, Some("m1"));
+    assert!(prepared.contains(r#"width="640.0" height="320.0""#), "{prepared}");
+    assert!(prepared.contains("aspect-ratio: 320.000 / 160.000"), "{prepared}");
   }
 }

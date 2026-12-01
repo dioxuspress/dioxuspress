@@ -613,6 +613,17 @@ fn render_image(
         }
     };
   }
+  // 受信文档内的普通单主题配图同样接入统一全屏缩放平移查看器（保持 loading="lazy"）
+  if !untrusted {
+    return rsx! {
+        crate::diagram::ZoomableDiagram {
+            light_src: src,
+            alt: alt.to_string(),
+            title: title.to_string(),
+            eager: false,
+        }
+    };
+  }
   rsx! {
       figure { class: "my-8",
           // 长文图多（迁移后最多一篇 17 张），首屏外的不先下载
@@ -1215,19 +1226,8 @@ fn renders_as_diagram(lang: &str, untrusted: bool) -> bool {
 }
 
 fn render_mermaid_block(code_text: String, block_id: Option<String>) -> Element {
-  let bid = block_id.unwrap_or_default();
-  let has_bid = !bid.is_empty();
   rsx! {
-      div {
-          id: if has_bid { "{bid}" },
-          "data-block-id": if has_bid { "{bid}" },
-          class: "not-prose my-6 flex justify-center overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6",
-          // 内容走 dangerous_inner_html：mermaid / Prism 会改写块内节点，Dioxus 不能跟踪
-          // 这些子节点，否则 hydration 找不到自己的标记而崩掉（之后整页的事件都失效）。
-          // mermaid 给 svg 的是 width="100%" 加 max-width：pre 要占满整行，svg 才按自身宽度显示，
-          // 否则 flex 里的 pre 收缩到内容宽度，与 svg 的 100% 互相依赖，图被压得很小。
-          pre { class: "mermaid w-full [&>svg]:mx-auto", dangerous_inner_html: escape_markup(&code_text) }
-      }
+      crate::diagram::ZoomableMermaid { code_text, block_id }
   }
 }
 
@@ -1664,7 +1664,7 @@ mod tests {
   fn block_content_is_not_wrapped_in_p() {
     for md in ["![a](/uploads/a.png)", "see ![a](/uploads/a.png) here", "x\n$$\na+b\n$$"] {
       let html = render_markdown(md, false);
-      assert!(!html.contains("<p"), "{md}: {html}");
+      assert!(!html.contains("<p>") && !html.contains("<p "), "{md}: {html}");
       assert!(html.contains("data-block-id=\"b1\""), "{md}: {html}");
     }
     let html = render_markdown("plain *text*", false);
@@ -2108,5 +2108,33 @@ mod tests {
       !html.contains("math-display flex justify-center"),
       "justify-center on overflow-x-auto clips wide display math on the left: {html}"
     );
+  }
+
+  #[test]
+  fn mermaid_block_renders_zoomable_wrapper_with_pre_id_and_safe_overflow() {
+    let md = "```mermaid\nsequenceDiagram\n  A->>B: ping\n```\n";
+    let html = render_markdown(md, false);
+    assert!(html.contains(r#"data-block-id="b1""#), "{html}");
+    assert!(html.contains(r#"id="mermaid-pre-b1""#), "{html}");
+    assert!(html.contains(r#"role="button""#), "{html}");
+    assert!(html.contains("放大查看Mermaid 时序图"), "{html}");
+    assert!(html.contains("放大检视"), "{html}");
+    assert!(html.contains(r#"id="mermaid-pre-b1" class="mermaid w-full "#), "{html}");
+    assert!(!html.contains("flex justify-center overflow-x-auto"), "{html}");
+  }
+
+  #[test]
+  fn trusted_single_image_renders_zoomable_while_untrusted_stays_static() {
+    let trusted = render_markdown("![进程架构](/uploads/arch.png \"总览\")", false);
+    assert!(trusted.contains(r#"role="button""#), "{trusted}");
+    assert!(trusted.contains("放大查看图片：进程架构"), "{trusted}");
+    assert!(trusted.contains("放大检视"), "{trusted}");
+    assert!(trusted.contains(r#"loading="lazy""#), "{trusted}");
+    assert!(trusted.contains("<figcaption"), "{trusted}");
+
+    let untrusted = render_markdown("![评论配图](/uploads/arch.png)", true);
+    assert!(!untrusted.contains("放大检视"), "{untrusted}");
+    assert!(!untrusted.contains(r#"role="button""#), "{untrusted}");
+    assert!(untrusted.contains(r#"loading="lazy""#), "{untrusted}");
   }
 }
