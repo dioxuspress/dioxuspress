@@ -319,7 +319,8 @@ fn LightboxModal(
       role: "dialog",
       "aria-modal": "true",
       "aria-label": "{aria_label}",
-      class: "fixed inset-0 z-50 flex flex-col bg-slate-950/88 backdrop-blur-md select-none",
+      // 标注工具条使用 z-index 9999。全屏时不让正文操作浮在画布上方。
+      class: "fixed inset-0 z-[10000] flex flex-col bg-slate-950/88 backdrop-blur-md select-none",
       onwheel: move |e: WheelEvent| {
         e.prevent_default();
         let dy = e.delta().strip_units().y;
@@ -330,12 +331,12 @@ fn LightboxModal(
       },
       // 顶部工具栏
       div {
-        class: "flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3 border-b border-white/10 bg-slate-950/70 text-slate-200",
+        class: "flex flex-wrap items-center justify-between gap-2 sm:gap-3 px-2 sm:px-6 py-3 border-b border-white/10 bg-slate-950/70 text-slate-200",
         onclick: move |e| e.stop_propagation(),
-        p { class: "min-w-0 flex-1 truncate text-xs sm:text-sm font-medium text-slate-200",
+        p { class: "min-w-0 w-full sm:w-auto sm:flex-1 truncate text-xs sm:text-sm font-medium text-slate-200",
           "{caption}"
         }
-        div { class: "flex items-center gap-1.5 sm:gap-2 text-xs",
+        div { class: "flex w-full sm:w-auto items-center justify-between gap-1 sm:gap-2 text-xs",
           if let Some(leading) = toolbar_leading {
             {leading}
           }
