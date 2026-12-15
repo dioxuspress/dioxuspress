@@ -231,3 +231,10 @@
 - 站点临时处理：导航栏搜索按钮 `class` 加 `min-h-8`（`search.rs`）；cases、podcast、博客翻页的 `Sm` 按钮保持 40px，点击区域更大，不处理。
 - 建议的上游修复：密度最小高度按尺寸取，Comfortable 下 `Sm` 为 `min-h-8`（或 Comfortable 不加最小高度，只有 Touch 加）；补一个「Comfortable + Sm 高 32px」的测试。
 - 状态：fixed in 0.6.3（默认密度不再追加最小高度）。本站已删除 search、classic、minimal 里的 `min-h-*` 覆盖写法。cases、podcast、博客翻页里的 `Sm` 按钮随之从 40px 变为 32px，与 shadcn 尺寸一致
+
+### FB-22 Missing JsChannel export in a WebAssembly hot-patch build
+
+- Component and version — `dioxus-shadcn` 0.9.0 and the matching `dxui` template, `script.rs`.
+- Reproduction — In dioxus-ui run `dx serve --web --package dioxus-ui-web-demo --bin preview --hot-patch` with dx 0.7.12. The generated module imports `JsChannel` for an instance check, but the inline script exports only the factory. Chrome rejects the import before the preview mounts.
+- Scope — Reproduced on the experimental fat binary. The ordinary component site and hydration checks pass without hot patching.
+- Resolution — Track the constructor export and template fix in [dioxus-ui #32](https://github.com/dioxuspress/dioxus-ui/pull/32). No downstream workaround.

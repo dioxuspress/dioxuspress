@@ -89,7 +89,7 @@ docker compose up -d
 # 1. Clone the repository & install Dioxus CLI
 git clone https://github.com/dioxuspress/dioxuspress.git
 cd dioxuspress
-cargo install dioxus-cli
+cargo install dioxus-cli --locked --version "=0.7.12"
 
 # 2. Build Tailwind CSS (first run or after adding utility classes)
 cd crates/app && npm install && npm run build

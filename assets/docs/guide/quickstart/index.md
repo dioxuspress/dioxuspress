@@ -67,7 +67,7 @@ docker compose up -d
   ```
 - **Dioxus CLI (`dx`)**：
   ```bash
-  cargo install dioxus-cli
+  cargo install dioxus-cli --locked --version "=0.7.12"
   ```
 
 ### 启动 `basic` 无数据库开发服

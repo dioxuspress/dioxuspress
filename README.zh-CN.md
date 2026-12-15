@@ -82,7 +82,7 @@ git clone https://github.com/dioxuspress/dioxuspress.git
 cd dioxuspress
 
 # 1. 安装 Dioxus CLI
-cargo install dioxus-cli
+cargo install dioxus-cli --locked --version "=0.7.12"
 
 # 2. 配置站点名称与模块（按需修改 assets/site.json 的 site_name、active_layout、theme 等）
 #    配置环境变量（DATABASE_URL、JWT_SECRET、BASE_URL、OAuth 凭据等）

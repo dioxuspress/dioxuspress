@@ -67,7 +67,7 @@ When modifying Rust RSX components or Tailwind CSS styles, use the `dx` CLI with
   ```
 - **Dioxus CLI (`dx`)**:
   ```bash
-  cargo install dioxus-cli
+  cargo install dioxus-cli --locked --version "=0.7.12"
   ```
 
 ### Run the `basic` Tier Dev Server

@@ -97,7 +97,11 @@ target-dir = "/Users/<your-username>/.target"   # 或 /home/<user>/.target
 **CI / Docker 部署不能用本地路径**——它们覆盖该配置：
 
 - `.github/workflows/ci.yml`：`env: CARGO_TARGET_DIR: target`（写到 runner 工作目录，便于 cache action 收集）。
-- `Dockerfile`：`ENV CARGO_TARGET_DIR=/tmp/target`（写到容器 tmp，构建结束随多阶段镜像丢弃）。
+- `Dockerfile`：`ENV CARGO_TARGET_DIR=/workspace/target`。BuildKit 将缓存挂载到工作区内，打包时固定从 `target/dx/app/release/web/` 提取 `public` 和 `server`，缓存本身不进入运行镜像。
+
+Docker 构建使用 Dioxus 官方发布的 Linux GNU 预编译包。升级时要同时核对 x86_64 和 aarch64 两个归档的 SHA-256，下载或校验失败会停止构建。
+
+Dioxus CLI 0.7.12 在工作区外的共享 target 下使用 `dx/<工作区名>-<路径哈希>/`。本机使用共享目录时，以 `dx bundle` 打印的路径为准。CLI 和库分别发布，当前锁定的库为 0.7.10。CLI 会记录版本号不匹配，排查构建时还要核对命令退出码、`wasm-opt` 日志和实际产物。
 
 只要 `CARGO_TARGET_DIR` 环境变量被设置，就优先于 `.cargo/config.toml::build.target-dir`，
 所以 CI / Docker 不需要改本仓库的 config 文件。
