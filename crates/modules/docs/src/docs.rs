@@ -360,7 +360,11 @@ fn DocPageInner(path: Vec<String>, footer: Element) -> Element {
                           }
                       }
                       div { class: "text-slate-700 dark:text-slate-200",
-                          Markdown { content: resp.content.clone(), blog_id: anno_blog_id.clone() }
+                          Markdown {
+                              content: resp.content.clone(),
+                              blog_id: anno_blog_id.clone(),
+                              image_sizes: resp.image_sizes,
+                          }
                       }
                       if let Some(edit_url) = app_core::settings::SiteConfig::active().docs_edit_url(&resp.source_file) {
                           div { class: "mt-8 flex items-center",
