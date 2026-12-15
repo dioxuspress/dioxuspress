@@ -8,7 +8,7 @@
 # - **runtime** 阶段是 `debian:trixie-slim` + `ca-certificates`，只装 dx bundle
 #   产物。builder 与 runtime 同为 trixie，glibc 版本对齐，避免动态链接的 server
 #   二进制在运行阶段报 "version `GLIBC_x.xx' not found"。
-# - 通过 `CARGO_TARGET_DIR=/tmp/target` 覆盖仓库根 `.cargo/config.toml` 中开
+# - 通过 `CARGO_TARGET_DIR=/workspace/target` 覆盖仓库根 `.cargo/config.toml` 中开
 #   发者本地路径（`/Users/hal/.target`），避免在容器内尝试写不可达路径。
 #
 # 为什么是 Debian 而非 Alpine：`dx bundle` 在 release 模式下会下载 GitHub 上
@@ -39,17 +39,14 @@
 # ─────────────────────────────────────────────────────────────
 FROM rust:1-trixie AS builder
 
-# 关闭 .cargo/config.toml 中的开发者本地 target 路径
-ENV CARGO_TARGET_DIR=/tmp/target \
-    CARGO_TERM_COLOR=always \
+ENV CARGO_TERM_COLOR=always \
     CARGO_NET_RETRY=10 \
     RUST_BACKTRACE=short \
     DEBIAN_FRONTEND=noninteractive
 
 # 系统依赖（rust:1-trixie 基于 buildpack-deps，已含 gcc/make/git/perl/bash）：
 # - nodejs/npm：Tailwind CSS v4 编译 (`npm run build`)，trixie nodejs 为 20.x
-# - pkg-config + libssl-dev：dioxus-cli 依赖 openssl-sys；glibc 下动态链接，
-#   只需头文件 + 动态库，无需静态库。仅 builder 阶段用，runtime 不含。
+# - pkg-config and OpenSSL headers are available to native build dependencies.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       nodejs \
@@ -61,13 +58,24 @@ RUN apt-get update \
 # 添加 wasm 目标，用于前端（dx bundle 的 web 客户端）编译
 RUN rustup target add wasm32-unknown-unknown
 
-# 安装 Dioxus CLI（fullstack bundle 工具）。
-# **必须与 Cargo.lock 中 dioxus 库版本保持配套**：v0.7.11 为官方纯 CLI 补丁版，
-# 配套库版本为 dioxus 0.7.10（dx 负责生成 wasm-bindgen 胶水；锁定精确版本避免
-# 漂移到不兼容的 0.7.x / 0.8.x）。升级 dioxus 时同步改这里。
-RUN cargo install dioxus-cli --locked --version "=0.7.11" --no-default-features
+# Pin both Linux release archives. Avoid building the CLI and its dependencies
+# in every cold builder, and verify the archive before running it.
+RUN arch="$(uname -m)" \
+ && case "$arch" in \
+      aarch64) sha=4e624bfa5aa01814b184d84c940fa9853f53fb09f858a16375b47de2c80c5037 ;; \
+      x86_64) sha=3b69ca89fee16282f3486a87e5f0fa6e2eb3e44f4fc72f0ac38dae5b86a20dcb ;; \
+      *) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac \
+ && curl -fLsS --retry 3 "https://github.com/DioxusLabs/dioxus/releases/download/v0.7.12/dx-${arch}-unknown-linux-gnu.tar.gz" -o /tmp/dx.tar.gz \
+ && echo "$sha  /tmp/dx.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/dx.tar.gz -C /usr/local/cargo/bin dx \
+ && rm /tmp/dx.tar.gz \
+ && dx --version
 
 WORKDIR /workspace
+# dx 0.7.12 adds a workspace hash under dx/ for external target directories.
+# Keep the cache inside the workspace so cleanup and packaging use the same path.
+ENV CARGO_TARGET_DIR=/workspace/target
 
 # 第一遍：仅 COPY manifest，预热依赖缓存。
 # （Cargo workspace + 多 crate；逐个 stub 较繁琐，这里只复制 manifest 与
@@ -123,7 +131,7 @@ RUN --mount=type=cache,id=rie-cargo-registry,target=/usr/local/cargo/registry \
     cargo fetch --locked \
  && cd crates/app && npm run build
 
-# dx bundle 自己去 registry.npmjs.org 下 esbuild（dioxus-cli 0.7.11 的 src/esbuild.rs 仍写死了地址和 0.27.3），
+# dx bundle 自己去 registry.npmjs.org 下 esbuild（dioxus-cli 0.7.12 的 src/esbuild.rs 仍写死了地址和 0.27.3），
 # 不走 NPM_CONFIG_REGISTRY。这里先用 npm 按同一个源取下来，放进 dx 的工具缓存目录，dx 看到就不再下载
 ENV DX_HOME=/opt/dx
 RUN arch=$(case "$(uname -m)" in x86_64) echo x64;; aarch64) echo arm64;; esac) \
@@ -134,7 +142,7 @@ RUN arch=$(case "$(uname -m)" in x86_64) echo x64;; aarch64) echo arm64;; esac) 
  && cd / && rm -rf /tmp/esbuild && /opt/dx/tools/esbuild-0.27.3/esbuild --version
 
 # 2. dx bundle：web 全栈 + release 优化，
-#    产物在 /tmp/target/dx/app/release/web/{public,server}
+#    产物在 /workspace/target/dx/app/release/web/{public,server}
 #    功能分层（docs/FEATURE_TIERS.md）：默认完整站点；其他档位用 build-arg 传 feature 参数，如
 #      --build-arg APP_FEATURES="--no-default-features"                     # basic（无库）
 #      --build-arg APP_FEATURES="--no-default-features --features accounts" # 博客 + 论坛
@@ -143,10 +151,10 @@ RUN arch=$(case "$(uname -m)" in x86_64) echo x64;; aarch64) echo arm64;; esac) 
 #    保证上线的就是验证过的 wasm-opt 产物（约 3.4MB；macOS 上 dx 下载的 binaryen 会崩，见 DEVELOPER.md）。
 ARG APP_FEATURES=""
 # target 和 cargo registry 放在 BuildKit 缓存挂载里：不进镜像层（之前每次构建往构建缓存里加约 3.7 GB，
-# 2026-10-31 把 app 服务器的盘写满），下次构建增量编译。用到的 /tmp/target RUN 挂同一个 id。
+# 2026-10-31 把 app 服务器的盘写满），下次构建增量编译。用到的 /workspace/target RUN 挂同一个 id。
 # 缓存跨构建保留，先删掉上次的 dx 输出目录，免得旧的带哈希的静态文件混进 /out/public。
-RUN --mount=type=cache,id=rie-target,target=/tmp/target --mount=type=cache,id=rie-cargo-registry,target=/usr/local/cargo/registry \
-    rm -rf /tmp/target/dx/app/release/web \
+RUN --mount=type=cache,id=rie-target,target=/workspace/target --mount=type=cache,id=rie-cargo-registry,target=/usr/local/cargo/registry \
+    rm -rf /workspace/target/dx/app/release/web \
  && cd crates/app \
  && { CARGO_NET_OFFLINE=true dx bundle --platform web --release --package app ${APP_FEATURES} > /tmp/bundle.log 2>&1; status=$?; } \
  ; cat /tmp/bundle.log \
@@ -154,10 +162,10 @@ RUN --mount=type=cache,id=rie-target,target=/tmp/target --mount=type=cache,id=ri
  && if grep -q 'wasm-opt failed' /tmp/bundle.log; then echo 'dx bundle: wasm-opt failed' >&2; exit 1; fi
 
 # 3. 收敛产物到统一目录，方便 runtime 阶段单层 COPY
-RUN --mount=type=cache,id=rie-target,target=/tmp/target \
+RUN --mount=type=cache,id=rie-target,target=/workspace/target \
     mkdir -p /out \
- && cp -r /tmp/target/dx/app/release/web/public /out/public \
- && cp /tmp/target/dx/app/release/web/server /out/server \
+ && cp -r /workspace/target/dx/app/release/web/public /out/public \
+ && cp /workspace/target/dx/app/release/web/server /out/server \
  && cp -r assets /out/assets
 
 
