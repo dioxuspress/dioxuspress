@@ -63,6 +63,9 @@ fn default_resolved_lang() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DocContentResponse {
   pub content: String,
+  /// 与正文一起下发，保证首屏和路由切换使用同一组图片尺寸。
+  #[serde(default)]
+  pub image_sizes: std::collections::HashMap<String, (u32, u32)>,
   pub meta: DocMeta,
   /// 同一个一级分类里按侧栏顺序的上一篇 / 下一篇（S2）
   pub prev: Option<DocLink>,
@@ -637,6 +640,65 @@ pub(crate) fn discover_doc_og_image(
   None
 }
 
+#[cfg(feature = "server")]
+fn doc_image_sizes(
+  root: &std::path::Path,
+  body: &str,
+) -> std::collections::HashMap<String, (u32, u32)> {
+  if !body.contains(".light.svg") {
+    return Default::default();
+  }
+  widgets::mdx::themed_svg_sources(body)
+    .filter_map(|src| {
+      let rel = src.strip_prefix("/docs-files/")?.split(['?', '#']).next()?;
+      let file = app_core::utils::safe_join_under(root, rel)?;
+      let size = svg_size(&file)?;
+      Some((src, size))
+    })
+    .collect()
+}
+
+#[cfg(feature = "server")]
+fn svg_size(path: &std::path::Path) -> Option<(u32, u32)> {
+  use quick_xml::{events::Event, Reader};
+  use std::io::{BufReader, Read};
+
+  // 只读根标签，忽略注释、XML 声明和正文。元数据缺失时由浏览器决定比例。
+  if !path.is_file() {
+    return None;
+  }
+  let mut xml = Reader::from_reader(BufReader::new(fs::File::open(path).ok()?.take(8192)));
+  let mut buf = Vec::new();
+  let svg = loop {
+    match xml.read_event_into(&mut buf).ok()? {
+      Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == "svg" => break tag,
+      Event::Decl(_) | Event::Comment(_) | Event::PI(_) | Event::DocType(_) => {}
+      Event::Text(text) if text.trim().is_empty() => {}
+      _ => return None,
+    }
+    buf.clear();
+  };
+  let dimension = |name: &str| {
+    let attr = svg.try_get_attribute(name).ok()??;
+    let value = attr.value.trim();
+    value.strip_suffix("px").unwrap_or(value).parse::<u32>().ok().filter(|n| *n > 0)
+  };
+  if let Some(size) = dimension("width").zip(dimension("height")) {
+    return Some(size);
+  }
+  let view = svg.try_get_attribute("viewBox").ok()??;
+  let view = view.value;
+  let mut parts = view.split([',', ' ', '\n', '\r', '\t']).filter(|s| !s.is_empty());
+  for _ in 0..2 {
+    if !parts.next()?.parse::<f64>().ok()?.is_finite() {
+      return None;
+    }
+  }
+  let w = parts.next()?.parse::<u32>().ok()?;
+  let h = parts.next()?.parse::<u32>().ok()?;
+  (w > 0 && h > 0 && parts.next().is_none()).then_some((w, h))
+}
+
 /// 文档正文与 frontmatter；`Ok(None)` 表示没有这篇文档（页面据此回 404）。
 #[post("/api/docs/content")]
 pub async fn get_doc_content(
@@ -679,6 +741,7 @@ pub async fn get_doc_content(
       app_core::i18n::Language::Zh => "zh-CN".to_string(),
     };
     Ok(Some(DocContentResponse {
+      image_sizes: doc_image_sizes(&docs_root, &content),
       content,
       meta,
       prev,
@@ -714,6 +777,43 @@ mod tests {
       None => body.to_string(),
     };
     std::fs::write(dir.join("index.md"), content).unwrap();
+  }
+
+  #[test]
+  fn local_diagram_sizes_follow_each_variant_and_ignore_non_images() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("docs");
+    fs::create_dir(&root).unwrap();
+    fs::write(
+      root.join("graph.light.svg"),
+      r#"<?xml version="1.0"?>
+      <!-- <svg width="1" height="1"/> -->
+      <svg height="1380px" width="1600" viewBox="0 0 80 69"></svg>"#,
+    )
+    .unwrap();
+    fs::write(root.join("graph.dark.svg"), "<svg viewBox='-1, 0, 800, 690'/>").unwrap();
+    let fixture = "<svg width='100' height='99'/>";
+    fs::write(dir.path().join("outside.light.svg"), fixture).unwrap();
+    fs::write(root.join("code.light.svg"), fixture).unwrap();
+    fs::write(root.join("bad.light.svg"), "<svg viewBox='0 0 0 10'/>").unwrap();
+    fs::write(root.join("bad.dark.svg"), "<html><svg width='10' height='10'/></html>").unwrap();
+    let sizes = doc_image_sizes(
+      &root,
+      "
+![A](/docs-files/graph.light.svg?v=2#id)
+![B](/docs-files/../outside.light.svg)
+![C](/docs-files/bad.light.svg)
+![D](https://example.org/docs-files/graph.light.svg)
+![E](/docs-files/missing.light.svg)
+`![inline](/docs-files/code.light.svg)`
+```markdown
+![example](/docs-files/code.light.svg)
+```
+",
+    );
+    assert_eq!(sizes.len(), 2, "{sizes:?}");
+    assert_eq!(sizes["/docs-files/graph.light.svg?v=2#id"], (1600, 1380));
+    assert_eq!(sizes["/docs-files/graph.dark.svg?v=2#id"], (800, 690));
   }
 
   /// Y8：缺 frontmatter 时 title 取首个 `#` 标题，description 取首段纯文本；已写的不覆盖。

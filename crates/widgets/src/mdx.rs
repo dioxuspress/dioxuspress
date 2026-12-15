@@ -124,6 +124,9 @@ pub struct MarkdownProps {
   pub content: String,
   /// 当前文章 / 章节 / 案例 ID，用于解析图片相对路径。
   pub blog_id: String,
+  /// 本地双主题图的固有尺寸，按完整 src 区分浅色和深色版本。
+  #[props(default)]
+  pub image_sizes: HashMap<String, (u32, u32)>,
   /// Phase 4.2：来自用户的不受信内容（评论 / 话题 / 标注 等）。
   /// 默认 `false`（站点作者内容）。`true` 时原始 HTML 一律按文本输出，链接与图片走白名单，
   /// 不解析 frontmatter，不画 mermaid，标题不出 h1、不能自定 id 和 class。
@@ -179,7 +182,7 @@ pub fn Markdown(props: MarkdownProps) -> Element {
 
   // 渲染流，传入 blog_id；同时按顶层块编号注入 data-block-id 供标注定位
   let mut block_idx: usize = 1;
-  let elements = render_stream(&mut it, &props.blog_id, props.untrusted, &mut block_idx, true);
+  let elements = render_stream(&mut it, &props, &mut block_idx, true);
 
   rsx! {
       // 没有 frontmatter 标题时不设置，免得把页面自己的标题（如文档页）覆盖成空串
@@ -362,8 +365,7 @@ fn number_footnotes(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
 fn render_table(
   it: &mut std::vec::IntoIter<Event<'_>>,
   aligns: &[Alignment],
-  blog_id: &str,
-  untrusted: bool,
+  props: &MarkdownProps,
   block_idx: &mut usize,
   block_id: Option<String>,
 ) -> Element {
@@ -383,7 +385,7 @@ fn render_table(
           Some(Alignment::Right) => "text-align:right",
           _ => "",
         };
-        let children = render_stream(it, blog_id, untrusted, block_idx, false);
+        let children = render_stream(it, props, block_idx, false);
         cells.push(if in_head {
           rsx! { th { class: "px-4 py-3 text-left text-sm font-semibold text-slate-700 dark:text-slate-300",
               style: if !align.is_empty() { "{align}" },
@@ -423,11 +425,11 @@ fn render_table(
 
 fn render_stream<'a>(
   it: &mut std::vec::IntoIter<Event<'a>>,
-  blog_id: &str,
-  untrusted: bool,
+  props: &MarkdownProps,
   block_idx: &mut usize,
   top: bool,
 ) -> Vec<Element> {
+  let untrusted = props.untrusted;
   let mut nodes = Vec::new();
 
   while let Some(event) = it.next() {
@@ -472,7 +474,7 @@ fn render_stream<'a>(
                 // 图片是 <figure>、`$$` 和注册组件是 <div>，放进 <p> 浏览器会先关掉 <p>
                 let bid = mint_block_id(top, block_idx).unwrap_or_default();
                 let has_bid = !bid.is_empty();
-                let children = render_stream(it, blog_id, untrusted, block_idx, false);
+                let children = render_stream(it, props, block_idx, false);
                 nodes.push(rsx! { div {
                     id: if has_bid { "{bid}" },
                     "data-block-id": if has_bid { "{bid}" },
@@ -494,15 +496,15 @@ fn render_stream<'a>(
                         _ => {}
                     }
                 }
-                nodes.push(render_image(&dest_url, &title, &alt, blog_id, untrusted, *block_idx <= 4));
+                nodes.push(render_image(&dest_url, &title, &alt, props, *block_idx <= 4));
             }
             Event::Start(Tag::Table(aligns)) => {
                 let id = mint_block_id(top, block_idx);
-                nodes.push(render_table(it, &aligns, blog_id, untrusted, block_idx, id));
+                nodes.push(render_table(it, &aligns, props, block_idx, id));
             }
             Event::Start(tag) => {
                 let id = mint_block_id(top, block_idx);
-                let children = render_stream(it, blog_id, untrusted, block_idx, false);
+                let children = render_stream(it, props, block_idx, false);
                 nodes.push(render_tag(tag, children, untrusted, id));
             }
             Event::End(_) => break,
@@ -582,11 +584,11 @@ fn render_image(
   dest_url: &str,
   title: &str,
   alt: &str,
-  blog_id: &str,
-  untrusted: bool,
+  props: &MarkdownProps,
   eager: bool,
 ) -> Element {
-  let Some(src) = image_src(dest_url, blog_id, untrusted) else {
+  let untrusted = props.untrusted;
+  let Some(src) = image_src(dest_url, &props.blog_id, untrusted) else {
     return rsx! { span { class: "text-red-500", "[image rejected: unsafe URL]" } };
   };
   // 动图用 `![说明](demo.mp4)` 写成短视频：同样画面 H.264 比 GIF 小一个数量级
@@ -603,10 +605,14 @@ fn render_image(
   }
   // `x.light.svg` / `x.light.webp` 配同目录的 `x.dark.*`：内联双主题展示，点击打开可缩放平移检视层
   if let Some(dark_src) = dark_variant(&src).filter(|_| !untrusted) {
+    let light_size = props.image_sizes.get(&src).copied();
+    let dark_size = props.image_sizes.get(&dark_src).copied();
     return rsx! {
         crate::diagram::ZoomableDiagram {
             light_src: src,
             dark_src,
+            light_size,
+            dark_size,
             alt: alt.to_string(),
             title: title.to_string(),
             eager,
@@ -633,6 +639,22 @@ fn render_image(
           }
       }
   }
+}
+
+/// 只枚举 Markdown 中实际渲染的双主题 SVG，跳过行内代码和代码块里的示例。
+#[cfg(feature = "server")]
+pub fn themed_svg_sources(body: &str) -> impl Iterator<Item = String> + '_ {
+  Parser::new(body)
+    .filter_map(|event| {
+      let Event::Start(Tag::Image { dest_url, .. }) = event else { return None };
+      let path = dest_url.split(['?', '#']).next()?;
+      if !path.ends_with(".light.svg") {
+        return None;
+      }
+      let dark = dark_variant(&dest_url)?;
+      Some([dest_url.into_string(), dark])
+    })
+    .flatten()
 }
 
 /// 文件名里的 `.light.` 换成 `.dark.`，得到暗色版的地址；不是浅色版就返回 `None`。
@@ -1469,19 +1491,45 @@ mod tests {
     assert_eq!(one.matches("<img").count(), 1);
   }
 
-  /// 卷首架构图（前三个顶层块内）开启 eager + fetchpriority=high + 1600x1000 宽高；
-  /// 文末图表保持 lazy 且不强加 1600x1000 比例。
+  #[test]
+  fn zoom_hint_stays_out_of_the_preview() {
+    for md in ["![图](/docs-files/guide/arch.light.svg)", "```mermaid\ngraph TD\nA-->B\n```"] {
+      let html = render_markdown(md, false);
+      assert!(html.contains("放大检视") && html.contains("tabindex=\"0\""), "{html}");
+      assert!(!html.contains("absolute"), "{html}");
+    }
+  }
+
+  #[test]
+  fn missing_svg_metadata_does_not_guess_an_aspect_ratio() {
+    let html = render_markdown("![图](/docs-files/guide/arch.light.svg)", false);
+    assert!(!html.contains("width=\"1600\""), "{html}");
+  }
+
   #[test]
   fn hero_arch_diagram_uses_eager_lcp_and_intrinsic_dimensions() {
-    let hero_md =
-      "# tokio 源码解析\n\n![tokio 架构图](/docs-files/tokio/arch.light.svg \"示意图\")";
-    let hero_html = render_markdown(hero_md, false);
+    let content = "# Guide\n\n![Overview](/docs-files/guide/arch.light.svg)".to_string();
+    let image_sizes = HashMap::from([
+      ("/docs-files/guide/arch.light.svg".to_string(), (1600, 1380)),
+      ("/docs-files/guide/arch.dark.svg".to_string(), (800, 690)),
+    ]);
+    let hero_html =
+      dioxus_ssr::render_element(rsx! { Markdown { content, blog_id: "t", image_sizes } });
     assert!(hero_html.contains("loading=\"eager\""), "{hero_html}");
     assert!(hero_html.contains("fetchpriority=\"high\""), "{hero_html}");
-    assert!(
-      hero_html.contains("width=\"1600\"") && hero_html.contains("height=\"1000\""),
-      "{hero_html}"
-    );
+    for (src, w, h) in [("arch.light.svg", 1600, 1380), ("arch.dark.svg", 800, 690)] {
+      let img = hero_html
+        .split("<img")
+        .skip(1)
+        .filter_map(|s| s.split_once('>'))
+        .find(|(tag, _)| tag.contains(src))
+        .unwrap()
+        .0;
+      assert!(
+        img.contains(&format!("width=\"{w}\"")) && img.contains(&format!("height=\"{h}\"")),
+        "{img}"
+      );
+    }
 
     let deep_md = "# 标题\n\n第一段\n\n第二段\n\n第三段\n\n![耗时对比](/docs-files/patterns/strategy-bench.light.svg)";
     let deep_html = render_markdown(deep_md, false);

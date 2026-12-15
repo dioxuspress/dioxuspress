@@ -2,8 +2,7 @@
 //!
 //! 统一复用 [`LightboxModal`] 全屏检视壳：
 //! - 滚轮无级缩放（`50%–500%`）、鼠标/触控拖拽平移、双击切换 `180%`、`Esc`/`+`/`-`/`0` 快捷键。
-//! - [`ZoomableDiagram`] 同时支持双主题架构图（`.light.*` + `.dark.*`，含浅/深预览切换与
-//!   `arch.light.*` `1600×1000` 防 CLS 预置比例）和单主题文档配图（自动隐藏主题切换按钮）。
+//! - [`ZoomableDiagram`] 同时支持双主题架构图（`.light.*` + `.dark.*`，按各自尺寸预留空间）和单主题文档配图（自动隐藏主题切换按钮）。
 //! - [`ZoomableMermaid`] 保留原 `pre.mermaid` 的 `dangerous_inner_html` 渲染与暗色模式自动重绘，
 //!   点击后经 `web-sys` 快照已渲染的矢量 `<svg>` 内联展示（完整保留 `<foreignObject>` 中文标签），
 //!   自动重写内部 ID 避免与页面原图冲突并解除 `max-width` 束缚。
@@ -51,16 +50,11 @@ pub(crate) fn step_zoom(current: f64, zoom_in: bool) -> f64 {
   clamp_scale(if zoom_in { current * ZOOM_STEP } else { current / ZOOM_STEP })
 }
 
-/// 标准卷首架构图（`arch.light.svg` / `arch.light.webp`）统一采用 `1600×1000` 画布；
-/// 其余双主题图（如基准测试条形图 `*-bench.light.svg`）保留自身固有尺寸，不强行指定比例。
-pub(crate) fn arch_intrinsic_size(src: &str) -> Option<(u32, u32)> {
-  let clean = src.split(['?', '#']).next().unwrap_or(src);
-  let file = clean.rsplit('/').next().unwrap_or(clean);
-  matches!(
-    file.to_ascii_lowercase().as_str(),
-    "arch.light.svg" | "arch.dark.svg" | "arch.light.webp" | "arch.dark.webp"
-  )
-  .then_some((1600, 1000))
+/// 兼容原有固定画布的 WebP 封面。SVG 的尺寸来自文档响应。
+fn legacy_webp_size(src: &str) -> Option<(u32, u32)> {
+  let file = src.split(['?', '#']).next()?.rsplit('/').next()?;
+  matches!(file.to_ascii_lowercase().as_str(), "arch.light.webp" | "arch.dark.webp")
+    .then_some((1600, 1000))
 }
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {
@@ -250,7 +244,7 @@ fn zoom_hint_badge(label: &str) -> Element {
   rsx! {
     span {
       "aria-hidden": "true",
-      class: "pointer-events-none absolute top-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-slate-900/75 dark:bg-slate-800/85 px-3 py-1 text-xs font-medium text-white shadow-md backdrop-blur-sm opacity-85 sm:opacity-0 sm:group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity",
+      class: "pointer-events-none flex items-center justify-end gap-1.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 group-hover:text-primary group-focus-visible:text-primary",
       svg {
         class: "w-3.5 h-3.5",
         fill: "none",
@@ -325,7 +319,8 @@ fn LightboxModal(
       role: "dialog",
       "aria-modal": "true",
       "aria-label": "{aria_label}",
-      class: "fixed inset-0 z-50 flex flex-col bg-slate-950/88 backdrop-blur-md select-none",
+      // 标注工具条使用 z-index 9999。全屏时不让正文操作浮在画布上方。
+      class: "fixed inset-0 z-[10000] flex flex-col bg-slate-950/88 backdrop-blur-md select-none",
       onwheel: move |e: WheelEvent| {
         e.prevent_default();
         let dy = e.delta().strip_units().y;
@@ -336,12 +331,12 @@ fn LightboxModal(
       },
       // 顶部工具栏
       div {
-        class: "flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3 border-b border-white/10 bg-slate-950/70 text-slate-200",
+        class: "flex flex-wrap items-center justify-between gap-2 sm:gap-3 px-2 sm:px-6 py-3 border-b border-white/10 bg-slate-950/70 text-slate-200",
         onclick: move |e| e.stop_propagation(),
-        p { class: "min-w-0 flex-1 truncate text-xs sm:text-sm font-medium text-slate-200",
+        p { class: "min-w-0 w-full sm:w-auto sm:flex-1 truncate text-xs sm:text-sm font-medium text-slate-200",
           "{caption}"
         }
-        div { class: "flex items-center gap-1.5 sm:gap-2 text-xs",
+        div { class: "flex w-full sm:w-auto items-center justify-between gap-1 sm:gap-2 text-xs",
           if let Some(leading) = toolbar_leading {
             {leading}
           }
@@ -468,6 +463,8 @@ fn LightboxModal(
 pub fn ZoomableDiagram(
   light_src: String,
   #[props(into, default)] dark_src: Option<String>,
+  #[props(default)] light_size: Option<(u32, u32)>,
+  #[props(default)] dark_size: Option<(u32, u32)>,
   alt: String,
   title: String,
   #[props(default)] eager: bool,
@@ -483,7 +480,8 @@ pub fn ZoomableDiagram(
     open.set(true);
   };
 
-  let size = if is_dual { arch_intrinsic_size(&light_src) } else { None };
+  let light_size = light_size.or_else(|| legacy_webp_size(&light_src));
+  let dark_size = dark_size.or_else(|| dark_src.as_deref().and_then(legacy_webp_size));
   let loading_attr = if eager { "eager" } else { "lazy" };
   let aria_open = if alt.is_empty() {
     if is_dual {
@@ -570,8 +568,8 @@ pub fn ZoomableDiagram(
           img {
             src: "{light_src}",
             alt: "{alt}",
-            width: if let Some((w, _)) = size { "{w}" },
-            height: if let Some((_, h)) = size { "{h}" },
+            width: if let Some((w, _)) = light_size { "{w}" },
+            height: if let Some((_, h)) = light_size { "{h}" },
             loading: "{loading_attr}",
             fetchpriority: if eager { "high" },
             decoding: "async",
@@ -580,8 +578,8 @@ pub fn ZoomableDiagram(
           img {
             src: "{dark}",
             alt: "{alt}",
-            width: if let Some((w, _)) = size { "{w}" },
-            height: if let Some((_, h)) = size { "{h}" },
+            width: if let Some((w, _)) = dark_size { "{w}" },
+            height: if let Some((_, h)) = dark_size { "{h}" },
             loading: "{loading_attr}",
             fetchpriority: if eager { "high" },
             decoding: "async",
@@ -736,13 +734,11 @@ mod tests {
   use super::*;
 
   #[test]
-  fn arch_intrinsic_size_matches_only_standard_arch_diagrams() {
-    assert_eq!(arch_intrinsic_size("/docs-files/tokio/arch.light.svg"), Some((1600, 1000)));
-    assert_eq!(arch_intrinsic_size("/docs-files/burn/arch.light.webp?v=1"), Some((1600, 1000)));
-    assert_eq!(
-      arch_intrinsic_size("/docs-files/patterns/05-behavioural/strategy/strategy-bench.light.svg"),
-      None
-    );
+  fn only_legacy_webp_covers_have_a_fixed_fallback() {
+    assert_eq!(legacy_webp_size("/docs-files/guide/arch.light.svg"), None);
+    assert_eq!(legacy_webp_size("/docs-files/guide/arch.light.webp?v=1"), Some((1600, 1000)));
+    assert_eq!(legacy_webp_size("/docs-files/guide/arch.dark.webp#v"), Some((1600, 1000)));
+    assert_eq!(legacy_webp_size("/docs-files/guide/bench.light.webp"), None);
   }
 
   #[test]
