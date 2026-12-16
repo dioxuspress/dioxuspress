@@ -5,7 +5,9 @@
 nav.blog = Blog
 nav.podcast = Podcast
 nav.forum = Forum
+nav.main = Main navigation
 nav.menu = Navigation menu
+nav.skip_to_content = Skip to main content
 nav.toggle_dark = Toggle dark mode
 nav.cases = Cases
 nav.models = Model Atlas

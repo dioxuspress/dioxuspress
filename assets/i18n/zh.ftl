@@ -5,7 +5,9 @@
 nav.blog = 博客
 nav.podcast = 播客
 nav.forum = 论坛
+nav.main = 主导航
 nav.menu = 导航菜单
+nav.skip_to_content = 跳至正文
 nav.toggle_dark = 切换暗色模式
 nav.cases = 案例
 nav.models = 模型图鉴

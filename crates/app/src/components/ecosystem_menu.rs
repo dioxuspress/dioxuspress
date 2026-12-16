@@ -30,9 +30,9 @@ pub fn EcosystemMenu(eco: NavEcosystem, current_path: String, enabled: Vec<Strin
   let active = current_path == format!("/ecosystem/{}", eco.id)
     || eco.domains.iter().any(|d| path_within(&current_path, d.path));
   let button_class = if active {
-    "inline-flex items-center gap-1 px-2 h-14 text-[var(--color-primary)] font-bold border-b-2 border-[var(--color-primary)] transition-colors"
+    "inline-flex items-center gap-1 px-2 h-14 whitespace-nowrap shrink-0 text-[var(--color-primary)] font-bold border-b-2 border-[var(--color-primary)] transition-colors"
   } else {
-    "inline-flex items-center gap-1 px-2 h-14 text-slate-700 hover:text-slate-900 dark:text-slate-200 dark:hover:text-white transition-colors"
+    "inline-flex items-center gap-1 px-2 h-14 whitespace-nowrap shrink-0 text-slate-700 hover:text-slate-900 dark:text-slate-200 dark:hover:text-white transition-colors"
   };
 
   let item_class = "block px-2 py-1.5 rounded-md text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors";
@@ -40,13 +40,13 @@ pub fn EcosystemMenu(eco: NavEcosystem, current_path: String, enabled: Vec<Strin
     "text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2";
 
   rsx! {
-      div { class: "relative group h-14 flex items-center",
+      div { class: "relative group h-14 flex items-center shrink-0",
           button {
               class: "{button_class}",
               aria_haspopup: "true",
               "{label}"
               svg {
-                  class: "w-3.5 h-3.5 text-slate-400 transition-transform group-hover:rotate-180",
+                  class: "w-3.5 h-3.5 shrink-0 text-slate-400 transition-transform group-hover:rotate-180",
                   fill: "none", stroke: "currentColor", view_box: "0 0 24 24", stroke_width: "2.5",
                   path { stroke_linecap: "round", stroke_linejoin: "round", d: "M19 9l-7 7-7-7" }
               }

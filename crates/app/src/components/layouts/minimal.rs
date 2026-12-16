@@ -37,6 +37,11 @@ pub fn MinimalShell(children: Element) -> Element {
 
   rsx! {
       div { class: "min-h-screen flex flex-col",
+          a {
+              href: "#main-content",
+              class: "sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[100] focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-sm focus:font-semibold focus:text-primary-foreground focus:shadow-lg",
+              "{t(lang(), \"nav.skip_to_content\")}"
+          }
           header { class: "sticky top-0 z-50 border-b border-slate-200/70 bg-white/80 backdrop-blur dark:bg-slate-950/70 dark:border-slate-800",
               Container {
                   div { class: "h-12 flex items-center justify-between gap-4",
@@ -85,7 +90,7 @@ pub fn MinimalShell(children: Element) -> Element {
               }
           }
 
-          main { class: "flex-1",
+          main { id: "main-content", class: "flex-1",
               {children}
           }
       }
