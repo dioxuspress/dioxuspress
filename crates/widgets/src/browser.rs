@@ -128,6 +128,76 @@ pub fn query_param(name: &str) -> Option<String> {
   }
 }
 
+/// 当查询串里已包含 `lang=` 参数时，按目标语言同步它：
+/// - 切回站点默认语言时移除 `lang` 参数，还原规范无参 URL；
+/// - 切到非默认语言时更新为 `lang=<next_code>`；
+/// - 原查询串没有 `lang=` 时返回 `None`（不改写 URL，由 cookie 持久化即可）。
+///
+/// 其余查询参数保持原样与顺序，不重新编码。
+pub fn rewrite_lang_search(search: &str, next_code: &str, default_code: &str) -> Option<String> {
+  let raw = search.strip_prefix('?').unwrap_or(search);
+  if raw.is_empty() {
+    return None;
+  }
+  let mut saw_lang = false;
+  let mut kept: Vec<String> = Vec::new();
+  let mut replaced = false;
+  for pair in raw.split('&') {
+    if pair.is_empty() {
+      continue;
+    }
+    let key = pair.split_once('=').map_or(pair, |(k, _)| k);
+    if key == "lang" {
+      saw_lang = true;
+      if next_code != default_code && !replaced {
+        kept.push(format!("lang={next_code}"));
+        replaced = true;
+      }
+    } else {
+      kept.push(pair.to_string());
+    }
+  }
+  if !saw_lang {
+    return None;
+  }
+  let next_search = if kept.is_empty() { String::new() } else { format!("?{}", kept.join("&")) };
+  let normalized_current = format!("?{raw}");
+  if next_search == normalized_current {
+    None
+  } else {
+    Some(next_search)
+  }
+}
+
+/// 更新 `<html lang="...">`，使客户端切换语言后无障碍与字形渲染立即同步。
+pub fn set_document_lang(lang_tag: &str) {
+  #[cfg(target_arch = "wasm32")]
+  if let Some(el) = document().and_then(|d| d.document_element()) {
+    let _ = el.set_attribute("lang", lang_tag);
+  }
+  #[cfg(not(target_arch = "wasm32"))]
+  let _ = lang_tag;
+}
+
+/// 若当前地址栏带有 `?lang=` 参数，使用 `history.replaceState` 同步或移除它，
+/// 防止切换语言后刷新页面被旧 `?lang=` 覆盖回原语言（保留路径、其余 query 与 `#hash`）。
+pub fn sync_lang_query_param(next_code: &str, default_code: &str) {
+  #[cfg(target_arch = "wasm32")]
+  if let Some(w) = web_sys::window() {
+    let loc = w.location();
+    let Ok(search) = loc.search() else { return };
+    let Some(new_search) = rewrite_lang_search(&search, next_code, default_code) else { return };
+    let pathname = loc.pathname().unwrap_or_else(|_| "/".to_string());
+    let hash = loc.hash().unwrap_or_default();
+    let next_url = format!("{pathname}{new_search}{hash}");
+    if let Ok(history) = w.history() {
+      let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&next_url));
+    }
+  }
+  #[cfg(not(target_arch = "wasm32"))]
+  let _ = (next_code, default_code);
+}
+
 /// 读取 `<meta name="...">` 的 `content` 属性（用于零编译镜像水合阶段读取 SSR 注入的配置快照）。
 pub fn meta_content(name: &str) -> Option<String> {
   #[cfg(target_arch = "wasm32")]
@@ -410,4 +480,40 @@ pub fn PageTitle(title: String) -> Element {
     use_hook(|| doc.set_title(title.clone()));
   }
   VNode::empty()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::rewrite_lang_search;
+
+  #[test]
+  fn rewrite_lang_search_ignores_urls_without_lang_param() {
+    assert_eq!(rewrite_lang_search("", "en", "zh"), None);
+    assert_eq!(rewrite_lang_search("?topic=agents&page=2", "en", "zh"), None);
+  }
+
+  #[test]
+  fn rewrite_lang_search_strips_lang_when_switching_to_default() {
+    assert_eq!(rewrite_lang_search("?lang=en", "zh", "zh"), Some(String::new()));
+    assert_eq!(
+      rewrite_lang_search("?topic=agents&lang=en&page=2", "zh", "zh"),
+      Some("?topic=agents&page=2".to_string())
+    );
+  }
+
+  #[test]
+  fn rewrite_lang_search_updates_lang_when_switching_to_non_default() {
+    assert_eq!(rewrite_lang_search("?lang=zh", "en", "zh"), Some("?lang=en".to_string()));
+    assert_eq!(
+      rewrite_lang_search("?topic=agents&lang=zh&page=2", "en", "zh"),
+      Some("?topic=agents&lang=en&page=2".to_string())
+    );
+    assert_eq!(rewrite_lang_search("?lang=en", "en", "zh"), None);
+  }
+
+  #[test]
+  fn rewrite_lang_search_deduplicates_repeated_lang_params() {
+    assert_eq!(rewrite_lang_search("?lang=zh&lang=zh", "en", "zh"), Some("?lang=en".to_string()));
+    assert_eq!(rewrite_lang_search("?lang=en&lang=en", "zh", "zh"), Some(String::new()));
+  }
 }

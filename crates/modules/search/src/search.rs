@@ -50,10 +50,10 @@ pub fn SearchButton() -> Element {
           r#type: "button",
           variant: ButtonVariant::Outline,
           size: ButtonSize::Sm,
-          class: "gap-2 px-3 text-xs font-normal text-muted-foreground",
+          class: "gap-2 px-2.5 sm:px-3 text-xs font-normal text-muted-foreground whitespace-nowrap shrink-0",
           onclick: move |_| open.set(true),
           title: "{t(lang, \"search.button\")} (⌘K)",
-          svg { class: "w-4 h-4", fill: "none", stroke: "currentColor", view_box: "0 0 24 24",
+          svg { class: "w-4 h-4 shrink-0", fill: "none", stroke: "currentColor", view_box: "0 0 24 24",
               path { stroke_linecap: "round", stroke_linejoin: "round", stroke_width: "2",
                   d: "M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
               }

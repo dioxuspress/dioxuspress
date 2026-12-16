@@ -96,7 +96,7 @@ fn ThemePickerInner() -> Element {
   rsx! {
     Dropdown {
       DropdownTrigger {
-        class: "flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-accent text-muted-foreground transition-colors text-xs font-semibold",
+        class: "flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-accent text-muted-foreground transition-colors text-xs font-semibold whitespace-nowrap shrink-0",
         title: "{t(lang(), \"theme.toggle\")}",
         span {
           class: "inline-block w-2.5 h-2.5 rounded-full bg-primary ring-1 ring-border shrink-0",

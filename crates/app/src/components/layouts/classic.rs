@@ -66,9 +66,9 @@ pub fn ClassicShell(
     let is_active = path_within(&current_for_link, section);
 
     if is_active {
-      "px-2 text-[var(--color-primary)] font-bold border-b-2 border-[var(--color-primary)] h-14 flex items-center"
+      "px-2 text-[var(--color-primary)] font-bold border-b-2 border-[var(--color-primary)] h-14 flex items-center whitespace-nowrap shrink-0"
     } else {
-      "px-2 text-slate-700 hover:text-slate-900 dark:text-slate-200 dark:hover:text-white transition-colors h-14 flex items-center"
+      "px-2 text-slate-700 hover:text-slate-900 dark:text-slate-200 dark:hover:text-white transition-colors h-14 flex items-center whitespace-nowrap shrink-0"
     }
   };
 
@@ -87,6 +87,11 @@ pub fn ClassicShell(
 
   rsx! {
       div { class: "min-h-screen flex flex-col",
+          a {
+              href: "#main-content",
+              class: "sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[100] focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-sm focus:font-semibold focus:text-primary-foreground focus:shadow-lg",
+              "{t(lang(), \"nav.skip_to_content\")}"
+          }
           header { class: "sticky top-0 z-50 border-b border-slate-200/70 bg-white/80 backdrop-blur dark:bg-slate-950/70 dark:border-slate-800",
               // 顶栏加宽容器（比正文 max-w-7xl 更宽）：双生态 mega + 4 内容入口 +
               // 完整站名 + 右侧控件，加宽后 justify-between 才有富余拉开间距。
@@ -101,7 +106,7 @@ pub fn ClassicShell(
                               super::BrandMark {}
                           }
                           // 双生态为主：生态 mega 菜单 + 内容类型入口。
-                          nav { class: "hidden lg:flex items-center gap-1 text-sm font-medium",
+                          nav { class: "hidden xl:flex items-center gap-1 text-sm font-medium", "aria-label": "{t(lang(), \"nav.main\")}",
                               for eco in ecosystems.iter() {
                                   EcosystemMenu { key: "{eco.id}", eco: eco.clone(), current_path: current_path.clone(), enabled: enabled.clone() }
                               }
@@ -126,14 +131,14 @@ pub fn ClassicShell(
                           }
                       }
 
-                      div { class: "flex items-center gap-2 sm:gap-3",
-                          // Phase 9.4: mobile hamburger（lg:hidden）。点击展开 header
-                          // 下方的板块抽屉，让窄屏用户能直接跳到 8 个板块。
+                      div { class: "flex items-center gap-1.5 sm:gap-2 shrink-0",
+                          // Phase 9.4: mobile / compact hamburger（xl:hidden）。点击展开板块抽屉，
+                          // 避免 1024px–1279px 窄桌面下 8 项导航与右侧控件挤压碰撞。
                           Button {
                               r#type: "button",
                               variant: ButtonVariant::Ghost,
                               size: ButtonSize::Icon,
-                              class: "lg:hidden h-9 w-9 text-muted-foreground",
+                              class: "xl:hidden h-9 w-9 text-muted-foreground",
                               onclick: move |_| show_mobile_menu.set(true),
                               "aria-label": "{t(lang(), \"nav.menu\")}",
                               "aria-expanded": show_mobile_menu().to_string(),
@@ -188,14 +193,6 @@ pub fn ClassicShell(
                                   span { class: "hidden sm:inline", "{t(lang(), \"auth.sign_in\")}" }
                               }
                           }
-
-                          if on_docs {
-                              Link {
-                                  to: "/docs",
-                                  class: "hidden sm:inline-flex items-center rounded-md btn-flow px-3 py-2 text-sm font-semibold whitespace-nowrap transition-all",
-                                  "{t(lang(), \"nav.start\")}"
-                              }
-                          }
                       }
                   }
 
@@ -207,8 +204,8 @@ pub fn ClassicShell(
           // 移动端板块抽屉：放在 header 之外——header 的 backdrop-filter 会成为
           // fixed 子元素的定位容器，全屏遮罩会被限制在 header 里。
           Sheet { open: show_mobile_menu(), on_open_change: move |v| show_mobile_menu.set(v),
-              SheetOverlay { class: "lg:hidden" }
-              SheetContent { side: SheetSide::Right, class: "lg:hidden w-72 max-w-[85vw] overflow-y-auto p-4", "aria-label": "{t(lang(), \"nav.menu\")}",
+              SheetOverlay { class: "xl:hidden" }
+              SheetContent { side: SheetSide::Right, class: "xl:hidden w-72 max-w-[85vw] overflow-y-auto p-4", "aria-label": "{t(lang(), \"nav.menu\")}",
                   SheetTitle { class: "sr-only", "{t(lang(), \"nav.menu\")}" }
                   SheetClose { class: "p-1",
                       svg { class: "w-5 h-5", fill: "none", stroke: "currentColor", view_box: "0 0 24 24", "aria-hidden": "true",
@@ -216,7 +213,7 @@ pub fn ClassicShell(
                       }
                       span { class: "sr-only", "{t(lang(), \"auth.close\")}" }
                   }
-                  nav { class: "flex flex-col text-sm font-medium",
+                  nav { class: "flex flex-col text-sm font-medium", "aria-label": "{t(lang(), \"nav.menu\")}",
                       // 生态分组：标题 + 已启用领域链接
                       for eco in ecosystems.iter() {
                           {
@@ -251,18 +248,20 @@ pub fn ClassicShell(
                           Link { to: "/topics", class: "px-2 py-2 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors", onclick: move |_| show_mobile_menu.set(false), "{t_forum}" }
                       }
                       if on_docs {
-                          Link { to: "/docs", class: "px-2 py-2 mt-1 rounded-md btn-flow text-center font-semibold transition-all", onclick: move |_| show_mobile_menu.set(false), "{t(lang(), \"nav.start\")}" }
+                          Link { to: "/docs", class: "px-2 py-2 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors", onclick: move |_| show_mobile_menu.set(false), "{t(lang(), \"nav.docs\")}" }
                       }
-                      // <sm 顶栏放不下的主题 / 语言切换
+                      // <sm 顶栏放不下的主题 / 语言切换（主题列表在抽屉打开时才挂载，避免 SSR 重复序列化全部主题）
                       div { class: "sm:hidden mt-3 pt-3 border-t border-slate-200/70 dark:border-slate-800 flex items-center gap-2",
-                          ThemePicker {}
+                          if show_mobile_menu() {
+                              ThemePicker {}
+                          }
                           LangPicker {}
                       }
                   }
               }
           }
 
-          main { class: "flex-1",
+          main { id: "main-content", class: "flex-1",
               {children}
           }
 

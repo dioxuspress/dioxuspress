@@ -363,7 +363,15 @@ fn ForumColumn() -> Element {
       } else if state == Some(false) {
           p { class: "text-sm text-slate-400 py-6 text-center", "{t(lang(), \"home.community.forum_failed\")}" }
       } else if topics.is_empty() {
-          p { class: "text-sm text-slate-400 py-6 text-center", "{t(lang(), \"home.community.forum_empty\")}" }
+          div { class: "py-6 text-center space-y-3",
+              p { class: "text-sm text-slate-400", "{t(lang(), \"home.community.forum_empty\")}" }
+              Link {
+                  to: "/topics/new",
+                  class: "inline-flex items-center gap-1 rounded-md border border-border px-3 py-1.5 text-xs font-semibold text-primary hover:border-primary transition-colors",
+                  "{t(lang(), \"forum.post_first\")}"
+                  span { "aria-hidden": "true", "→" }
+              }
+          }
       } else {
           div { class: "divide-y divide-slate-200 dark:divide-slate-800",
               for tpc in topics.into_iter() {

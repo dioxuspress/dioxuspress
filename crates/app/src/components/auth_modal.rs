@@ -11,12 +11,25 @@ use crate::server::get_auth_providers;
 pub fn AuthModal(show: Signal<bool>) -> Element {
   let lang = use_i18n();
 
-  // Fetch the configured login providers from the server
-  let providers =
-    use_resource(move || async move { get_auth_providers().await.unwrap_or_default() });
+  // Lazy-fetch login providers only after the dialog is opened once, avoiding an unnecessary
+  // POST /api/auth/providers round-trip on every anonymous page load.
+  let mut providers = use_signal::<Option<Vec<AuthProviderDisplay>>>(|| None);
+  let mut loading = use_signal(|| false);
+  use_effect(move || {
+    if !show() || providers().is_some() || loading() {
+      return;
+    }
+    loading.set(true);
+    spawn(async move {
+      let list = get_auth_providers().await.unwrap_or_default();
+      providers.set(Some(list));
+      loading.set(false);
+    });
+  });
 
-  let provider_list = providers.read();
-  let provider_list = provider_list.as_ref().cloned().unwrap_or_default();
+  let loaded = providers();
+  let is_loading = loading() || loaded.is_none();
+  let provider_list = loaded.unwrap_or_default();
 
   rsx! {
       Dialog { open: show(), on_open_change: move |v| show.set(v),
@@ -36,7 +49,7 @@ pub fn AuthModal(show: Signal<bool>) -> Element {
 
               // Provider buttons (one per configured provider)
               div { class: "flex flex-col gap-3",
-                  if provider_list.is_empty() {
+                  if is_loading {
                       Spinner { class: "mx-auto my-4 border-t-primary" }
                   }
 
