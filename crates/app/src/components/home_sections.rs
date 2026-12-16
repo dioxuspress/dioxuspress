@@ -159,7 +159,7 @@ pub fn CaseCard(case: CaseSummary) -> Element {
           to: href,
           class: "group flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden hover:shadow-lg transition-all",
           if let Some(cover) = case.cover_url.clone() {
-              img { src: "{cover}", class: "h-36 w-full object-cover", alt: "{case.name}", loading: "lazy" }
+              img { src: "{cover}", class: "scheme-light dark:scheme-dark h-36 w-full object-cover", alt: "{case.name}", loading: "lazy" }
           }
           div { class: "p-5 flex flex-col flex-1",
               div { class: "flex items-center gap-2 mb-2",

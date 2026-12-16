@@ -7,7 +7,8 @@ SPA 页面使用 `/case` 和 `/case/:slug`。静态资源使用 `/cases/<slug>/.
 每个案例放在 `assets/cases/<slug>/`。
 - `case.yaml`：必填元数据。
 - `README.md`：可选详情正文。
-- `cover.webp`、`cover.jpg`、`cover.png`：可选封面，按 WebP、JPG、PNG 优先级选择。
+- `cover.svg` 为可选的网页封面。
+- `cover.webp`、`cover.jpg`、`cover.png` 用作分享图和网页备选封面，按此顺序查找。
 ## case.yaml Schema
 必填或推荐字段：
 - `name`：项目名。为空时从目录名生成。
@@ -32,7 +33,9 @@ SPA 页面使用 `/case` 和 `/case/:slug`。静态资源使用 `/cases/<slug>/.
 ## 排序规则
 案例列表排序为：`favorite` 优先，然后 `stars` 降序，然后 `date_added` 降序，最后 `name` 升序。
 ## 封面规范
-优先提交 `cover.webp`，兼容 `cover.jpg` 和 `cover.png`。建议封面宽度不超过 1200px，文件不超过 200KB。未提供封面时前端渲染渐变占位，避免破图和额外请求。
+首页、案例列表和详情页优先显示 `cover.svg`。建议使用 16∶9 画幅，主体四周预留空间。可在 SVG 内用 `@media (prefers-color-scheme: dark)` 适配深色主题，页面会把站点的明暗选择传给图片。
+
+没有 SVG 时，页面按 WebP、JPG、PNG 的顺序选用位图。没有任何封面时省略图片区域。Open Graph 和 Twitter 分享图只按上述顺序选用位图，缺省时使用站点默认图。建议位图宽度不超过 1200px，文件不超过 200KB。
 ## 搜索与论坛
 Cases 会以 `kind="case"` 进入全站搜索，URL 为 `/case/<slug>`。详情页底部接入 `DiscussionPanel`，论坛引用使用 `ref_kind="case"` 和 `ref_path=<slug>`。
 ## 贡献流程
