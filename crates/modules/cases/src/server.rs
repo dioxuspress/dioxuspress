@@ -46,6 +46,8 @@ pub struct Case {
   pub favorite: bool,
   pub date_added: String,
   pub cover_url: Option<String>,
+  /// Raster fallback for social cards. SVG-only cases use the site default.
+  pub share_image_url: Option<String>,
   pub readme_md: Option<String>,
 }
 
@@ -188,6 +190,14 @@ fn first_non_empty(value: String, fallback: String) -> String {
 
 #[cfg(feature = "server")]
 pub fn find_cover_image(dir: &Path) -> Option<String> {
+  if dir.join("cover.svg").is_file() {
+    return Some("cover.svg".to_string());
+  }
+  find_raster_cover(dir)
+}
+
+#[cfg(feature = "server")]
+fn find_raster_cover(dir: &Path) -> Option<String> {
   for name in ["cover.webp", "cover.jpg", "cover.png"] {
     if dir.join(name).is_file() {
       return Some(name.to_string());
@@ -280,7 +290,14 @@ pub fn read_case_from_dir(dir: &Path) -> Result<Case, String> {
     None => "tool".to_string(),
   };
   let tags = normalize_tags(&meta.tags);
-  let cover_url = find_cover_image(dir).map(|name| format!("/cases/{slug}/{name}"));
+  let cover = find_cover_image(dir);
+  let url = |name: &str| format!("/cases/{slug}/{name}");
+  let cover_url = cover.as_deref().map(url);
+  let share_image_url = if cover.as_deref() == Some("cover.svg") {
+    find_raster_cover(dir).as_deref().map(url)
+  } else {
+    cover_url.clone()
+  };
   let readme_md = read_readme(dir, &slug);
   Ok(Case {
     slug: slug.clone(),
@@ -297,6 +314,7 @@ pub fn read_case_from_dir(dir: &Path) -> Result<Case, String> {
     favorite: meta.favorite,
     date_added: first_non_empty(meta.date_added, "1970-01-01".to_string()),
     cover_url,
+    share_image_url,
     readme_md,
   })
 }
@@ -352,7 +370,15 @@ pub fn cached_cases() -> std::sync::Arc<Vec<Case>> {
       app_core::utils::fingerprint_for_dir(&root, |p| {
         matches!(
           p.file_name().and_then(|n| n.to_str()),
-          Some("case.yaml" | "README.md" | "cover.webp" | "cover.png" | "cover.jpg" | "cover.jpeg")
+          Some(
+            "case.yaml"
+              | "README.md"
+              | "cover.svg"
+              | "cover.webp"
+              | "cover.png"
+              | "cover.jpg"
+              | "cover.jpeg"
+          )
         )
       })
     },
@@ -501,6 +527,27 @@ mod tests {
   }
 
   #[test]
+  fn case_cover_prefers_svg_with_or_without_a_raster() -> Result<(), String> {
+    let tmp = temp_root();
+    let dir = tmp.path().join("demo");
+    write_file(&dir.join("case.yaml"), "name: Demo\n");
+    assert_eq!(read_case_from_dir(&dir)?.cover_url, None);
+
+    write_file(&dir.join("cover.svg"), "<svg/>");
+    let svg = read_case_from_dir(&dir)?;
+    assert_eq!(svg.cover_url.as_deref(), Some("/cases/demo/cover.svg"));
+    assert_eq!(svg.share_image_url, None);
+    assert_eq!(CaseSummary::from(&svg).cover_url, svg.cover_url);
+
+    write_file(&dir.join("cover.png"), "");
+    let both = read_case_from_dir(&dir)?;
+    assert_eq!(both.cover_url, svg.cover_url);
+    assert_eq!(both.share_image_url.as_deref(), Some("/cases/demo/cover.png"));
+    assert_eq!(CaseSummary::from(&both).cover_url, svg.cover_url);
+    Ok(())
+  }
+
+  #[test]
   fn read_case_defaults_slug_name_category_and_language() {
     let tmp = temp_root();
     let dir = tmp.path().join("axum-realworld");
@@ -534,6 +581,7 @@ mod tests {
       Err(e) => panic!("failed to read case: {}", e),
     };
     assert_eq!(case.cover_url.as_deref(), Some("/cases/demo/cover.jpg"));
+    assert_eq!(case.share_image_url, case.cover_url);
     let readme = match case.readme_md {
       Some(value) => value,
       None => panic!("expected readme"),
