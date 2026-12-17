@@ -190,6 +190,7 @@ dependencies = [
  "dioxus",
  "dioxus-shadcn",
  "dotenvy",
+ "form_urlencoded",
  "http-body",
  "migration",
  "module-admin",
