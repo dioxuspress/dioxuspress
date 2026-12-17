@@ -319,6 +319,7 @@ fn LightboxModal(
   rsx! {
     div {
       role: "dialog",
+      lang: lang.pick("zh-CN", "en"),
       "aria-modal": "true",
       "aria-label": "{aria_label}",
       // 标注工具条使用 z-index 9999。全屏时不让正文操作浮在画布上方。
@@ -552,7 +553,7 @@ pub fn ZoomableDiagram(
   });
 
   rsx! {
-    figure { class: "not-prose my-8",
+    figure { class: "not-prose my-8", lang: lang.pick("zh-CN", "en"),
       div {
         role: "button",
         tabindex: "0",
@@ -688,6 +689,7 @@ pub fn ZoomableMermaid(code_text: String, #[props(default)] block_id: Option<Str
       id: if has_bid { "{bid}" },
       "data-block-id": if has_bid { "{bid}" },
       class: "not-prose my-6",
+      lang: lang.pick("zh-CN", "en"),
       div {
         role: "button",
         tabindex: "0",
@@ -708,6 +710,7 @@ pub fn ZoomableMermaid(code_text: String, #[props(default)] block_id: Option<Str
           // 否则 flex 里的 pre 收缩到内容宽度，与 svg 的 100% 互相依赖，图被压得很小。
           pre {
             id: "{pre_id}",
+            lang: crate::article_language(),
             class: "mermaid w-full [&>svg]:mx-auto",
             dangerous_inner_html: "{escaped_src}",
           }
@@ -723,6 +726,7 @@ pub fn ZoomableMermaid(code_text: String, #[props(default)] block_id: Option<Str
             aria_label: aria_open.clone(),
             div {
               class: "rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80 shadow-2xl p-5 sm:p-8 pointer-events-none select-none",
+              lang: crate::article_language(),
               dangerous_inner_html: "{svg_html}",
             }
           }
@@ -741,15 +745,26 @@ mod tests {
     #[component]
     fn Example(language: Language) -> Element {
       use_context_provider(|| Signal::new(language));
+      use_context_provider(|| Language::Zh);
       let open = use_signal(|| true);
       let content = "![Plan](/plan.light.svg)\n\n![Photo](/photo.png)\n\n```mermaid\nsequenceDiagram\n  A->>B: ping\n```\n\n:::code-tabs\n```rust\nlet x = 1;\n```\n```js\nlet x = 2;\n```\n:::\n";
       rsx! {
         crate::Markdown { content, blog_id: "example" }
+        crate::OnThisPage {
+          title: "Contents",
+          entries: crate::heading_outline("## 一\n## 二\n## 三\n"),
+        }
         LightboxModal { open, caption: "Plan", aria_label: "Plan", "Example" }
       }
     }
     let en = dioxus_ssr::render_element(rsx! { Example { language: Language::En } });
     let zh = dioxus_ssr::render_element(rsx! { Example { language: Language::Zh } });
+    for part in ["<ul", "<pre", "<nav", "<figure", "<div role=\"dialog\""] {
+      let start = en.find(part).expect("widget not rendered");
+      let tag = en[start..].split('>').next().unwrap();
+      let language = if matches!(part, "<ul" | "<pre") { "zh-CN" } else { "en" };
+      assert!(tag.contains(&format!(r#"lang="{language}""#)), "{tag}");
+    }
     for (english, chinese) in [
       ("Compare code", "代码对比"),
       ("Copy", "复制"),

@@ -1274,6 +1274,7 @@ fn CodeTabsBlock(tabs: Vec<CodeTabItem>, block_id: Option<String>) -> Element {
           id: if has_bid { "{bid}" },
           "data-block-id": if has_bid { "{bid}" },
           class: "not-prose my-6",
+          lang: ui.pick("zh-CN", "en"),
           CodeTabs { default_value: "{default_val}",
               CodeTabsList { "aria-label": ui.pick("代码对比", "Compare code"),
                   for tab in &tabs {
@@ -1342,6 +1343,7 @@ fn CodeBlock(lang: String, code_text: String, block_id: Option<String>) -> Eleme
           id: if has_bid { "{bid}" },
           "data-block-id": if has_bid { "{bid}" },
           class: "not-prose relative my-6",
+          lang: ui.pick("zh-CN", "en"),
           style: "position:relative",
           button {
               class: "absolute z-10 px-2.5 py-1 text-xs font-medium text-slate-400 bg-slate-800/80 border border-slate-700 rounded-md hover:text-white hover:bg-slate-700 transition-all cursor-pointer",

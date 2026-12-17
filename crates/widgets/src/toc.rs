@@ -37,11 +37,11 @@ pub fn OnThisPage(entries: Vec<TocEntry>, title: String) -> Element {
     return VNode::empty();
   }
   rsx! {
-      nav { "aria-label": "{title}", class: "text-sm",
+      nav { lang: crate::widget_language().pick("zh-CN", "en"), "aria-label": "{title}", class: "text-sm",
           p { class: "mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400",
               "{title}"
           }
-          ul { class: "space-y-1 border-l border-slate-200 dark:border-slate-800",
+          ul { lang: crate::article_language(), class: "space-y-1 border-l border-slate-200 dark:border-slate-800",
               for entry in entries.iter() {
                   li {
                       a {
