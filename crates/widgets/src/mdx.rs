@@ -1263,6 +1263,7 @@ fn render_code_tabs_block(tabs: Vec<CodeTabItem>, block_id: Option<String>) -> E
 
 #[component]
 fn CodeTabsBlock(tabs: Vec<CodeTabItem>, block_id: Option<String>) -> Element {
+  let ui = crate::widget_language();
   let mut copied_tab = use_signal(|| None::<String>);
   let bid = block_id.unwrap_or_default();
   let has_bid = !bid.is_empty();
@@ -1274,7 +1275,7 @@ fn CodeTabsBlock(tabs: Vec<CodeTabItem>, block_id: Option<String>) -> Element {
           "data-block-id": if has_bid { "{bid}" },
           class: "not-prose my-6",
           CodeTabs { default_value: "{default_val}",
-              CodeTabsList { "aria-label": "代码对比",
+              CodeTabsList { "aria-label": ui.pick("代码对比", "Compare code"),
                   for tab in &tabs {
                       CodeTabsTrigger {
                           key: "{tab.value}",
@@ -1310,7 +1311,7 @@ fn CodeTabsBlock(tabs: Vec<CodeTabItem>, block_id: Option<String>) -> Element {
                                               }
                                           });
                                       },
-                                      if is_copied { "Copied!" } else { "Copy" }
+                                      if is_copied { {ui.pick("已复制", "Copied!")} } else { {ui.pick("复制", "Copy")} }
                                   }
                                   pre { class: "rounded-xl p-4 bg-slate-900 overflow-x-auto",
                                       code {
@@ -1330,6 +1331,7 @@ fn CodeTabsBlock(tabs: Vec<CodeTabItem>, block_id: Option<String>) -> Element {
 
 #[component]
 fn CodeBlock(lang: String, code_text: String, block_id: Option<String>) -> Element {
+  let ui = crate::widget_language();
   let mut copied = use_signal(|| false);
   let bid = block_id.unwrap_or_default();
   let has_bid = !bid.is_empty();
@@ -1354,7 +1356,7 @@ fn CodeBlock(lang: String, code_text: String, block_id: Option<String>) -> Eleme
                       }
                   });
               },
-              if copied() { "Copied!" } else { "Copy" }
+              if copied() { {ui.pick("已复制", "Copied!")} } else { {ui.pick("复制", "Copy")} }
           }
           pre { class: "rounded-xl p-4 bg-slate-900 overflow-x-auto shadow-inner",
               // 同 render_mermaid_block：Prism 会改写 code 的子节点。

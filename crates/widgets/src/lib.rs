@@ -32,6 +32,12 @@ pub mod seo;
 pub mod status;
 pub mod toc;
 
+// Markdown can also be rendered standalone, outside the site shell.
+fn widget_language() -> app_core::i18n::Language {
+  use dioxus::prelude::*;
+  try_consume_context::<Signal<app_core::i18n::Language>>().map(|lang| lang()).unwrap_or_default()
+}
+
 // 重导出最常用 API，方便调用方仅依赖 widgets 顶层路径。
 pub use components::register_default_components;
 pub use diagram::{ZoomableDiagram, ZoomableMermaid};
