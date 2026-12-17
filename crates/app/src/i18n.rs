@@ -6,8 +6,22 @@ pub fn use_i18n() -> Signal<Language> {
   use_context::<Signal<Language>>()
 }
 
-/// 界面语言 context。首屏语言在服务端就定下来（docs/I18N_URLS.md）：
-/// `?lang=` > `site_lang` cookie > 中文。SSR 与 hydration 用同一规则，不再先中文后切。
+/// Use the first decoded query value and first matching cookie, as in the browser.
+#[cfg(feature = "server")]
+pub(crate) fn request_language(uri: &axum::http::Uri, headers: &axum::http::HeaderMap) -> Language {
+  let query = uri.query().and_then(|raw| {
+    form_urlencoded::parse(raw.as_bytes()).find_map(|(key, val)| (key == "lang").then_some(val))
+  });
+  let cookie = headers
+    .get_all(axum::http::header::COOKIE)
+    .iter()
+    .filter_map(|value| value.to_str().ok())
+    .flat_map(|raw| raw.split(';'))
+    .find_map(|part| part.trim().strip_prefix(LANG_COOKIE)?.strip_prefix('='));
+  pick_language(query.as_deref(), cookie)
+}
+
+/// `?lang=` > `site_lang` cookie > 站点默认语言。SSR 与 hydration 用同一规则，不再先中文后切。
 pub fn init_i18n() {
   use_context_provider(|| Signal::new(initial_language()));
 }
@@ -23,20 +37,11 @@ fn initial_language() -> Language {
     let default_lang = app_core::settings::SiteConfig::active().default_language_enum();
     let Some(ctx) = FullstackContext::current() else { return default_lang };
     let parts = ctx.parts_mut();
-    let query = parts
-      .uri
-      .query()
-      .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("lang=")).map(str::to_string));
-    let cookie = parts
-      .headers
-      .get_all("cookie")
-      .iter()
-      .filter_map(|v| v.to_str().ok())
-      .flat_map(|raw| raw.split(';'))
-      .find_map(|kv| kv.trim().strip_prefix(LANG_COOKIE)?.strip_prefix('='))
-      .map(str::to_string);
-    drop(parts);
-    pick_language(query.as_deref(), cookie.as_deref())
+    parts
+      .extensions
+      .get::<Language>()
+      .copied()
+      .unwrap_or_else(|| request_language(&parts.uri, &parts.headers))
   }
   #[cfg(not(feature = "server"))]
   {

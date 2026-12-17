@@ -190,6 +190,7 @@ dependencies = [
  "dioxus",
  "dioxus-shadcn",
  "dotenvy",
+ "form_urlencoded",
  "http-body",
  "migration",
  "module-admin",
@@ -8877,6 +8878,7 @@ dependencies = [
 name = "widgets"
 version = "0.3.0"
 dependencies = [
+ "app-core",
  "chrono",
  "dioxus",
  "dioxus-shadcn",

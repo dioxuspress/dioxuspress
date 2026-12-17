@@ -7,6 +7,7 @@
 //!   点击后经 `web-sys` 快照已渲染的矢量 `<svg>` 内联展示（完整保留 `<foreignObject>` 中文标签），
 //!   自动重写内部 ID 避免与页面原图冲突并解除 `max-width` 束缚。
 
+use app_core::i18n::Language;
 use dioxus::prelude::*;
 
 use crate::browser::{on_document_keydown, set_class, snapshot_child_svg, KeyListener};
@@ -33,11 +34,11 @@ impl ThemeOverride {
     }
   }
 
-  fn label(self) -> &'static str {
+  fn label(self, lang: Language) -> &'static str {
     match self {
-      Self::FollowSite => "跟随主题",
-      Self::Light => "浅色图",
-      Self::Dark => "深色图",
+      Self::FollowSite => lang.pick("跟随主题", "Auto"),
+      Self::Light => lang.pick("浅色图", "Light"),
+      Self::Dark => lang.pick("深色图", "Dark"),
     }
   }
 }
@@ -80,7 +81,7 @@ fn escape_markup(s: &str) -> String {
 }
 
 /// 从 Mermaid 源码首条非注释指令推断图种标题，用于检视层标题与无障碍标签。
-pub(crate) fn mermaid_caption(code_text: &str) -> &'static str {
+pub(crate) fn mermaid_caption(code_text: &str, lang: Language) -> &'static str {
   let header = code_text
     .lines()
     .map(str::trim)
@@ -88,29 +89,29 @@ pub(crate) fn mermaid_caption(code_text: &str) -> &'static str {
     .unwrap_or("");
   let head = header.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
   if head.starts_with("sequencediagram") {
-    "Mermaid 时序图"
+    lang.pick("Mermaid 时序图", "Mermaid sequence diagram")
   } else if head == "flowchart" || head == "graph" {
-    "Mermaid 流程图"
+    lang.pick("Mermaid 流程图", "Mermaid flowchart")
   } else if head.starts_with("statediagram") {
-    "Mermaid 状态图"
+    lang.pick("Mermaid 状态图", "Mermaid state diagram")
   } else if head.starts_with("classdiagram") {
-    "Mermaid 类图"
+    lang.pick("Mermaid 类图", "Mermaid class diagram")
   } else if head.starts_with("erdiagram") {
-    "Mermaid 实体关系图"
+    lang.pick("Mermaid 实体关系图", "Mermaid entity relationship diagram")
   } else if head == "gantt" {
-    "Mermaid 甘特图"
+    lang.pick("Mermaid 甘特图", "Mermaid Gantt chart")
   } else if head == "mindmap" {
-    "Mermaid 思维导图"
+    lang.pick("Mermaid 思维导图", "Mermaid mind map")
   } else if head.starts_with("architecture") {
-    "Mermaid 架构图"
+    lang.pick("Mermaid 架构图", "Mermaid architecture diagram")
   } else if head.starts_with("gitgraph") {
-    "Mermaid Git 分支图"
+    lang.pick("Mermaid Git 分支图", "Mermaid Git graph")
   } else if head == "timeline" {
-    "Mermaid 时间线"
+    lang.pick("Mermaid 时间线", "Mermaid timeline")
   } else if head == "pie" || head.starts_with("xychart") || head.starts_with("quadrant") {
-    "Mermaid 数据图表"
+    lang.pick("Mermaid 数据图表", "Mermaid chart")
   } else {
-    "Mermaid 图表"
+    lang.pick("Mermaid 图表", "Mermaid diagram")
   }
 }
 
@@ -272,6 +273,7 @@ fn LightboxModal(
   #[props(default)] toolbar_trailing: Option<Element>,
   children: Element,
 ) -> Element {
+  let lang = crate::widget_language();
   let mut scale = use_signal(|| 1.0_f64);
   let mut tx = use_signal(|| 0.0_f64);
   let mut ty = use_signal(|| 0.0_f64);
@@ -317,6 +319,7 @@ fn LightboxModal(
   rsx! {
     div {
       role: "dialog",
+      lang: lang.pick("zh-CN", "en"),
       "aria-modal": "true",
       "aria-label": "{aria_label}",
       // 标注工具条使用 z-index 9999。全屏时不让正文操作浮在画布上方。
@@ -343,14 +346,14 @@ fn LightboxModal(
           div { class: "inline-flex items-center rounded-lg border border-white/15 bg-white/5 overflow-hidden",
             button {
               r#type: "button",
-              "aria-label": "缩小",
+              "aria-label": lang.pick("缩小", "Zoom out"),
               class: "px-2.5 py-1.5 hover:bg-white/15 text-slate-200 font-semibold transition-colors",
               onclick: move |_| scale.set(step_zoom(scale(), false)),
               "−"
             }
             button {
               r#type: "button",
-              "aria-label": "重置缩放比例",
+              "aria-label": lang.pick("重置缩放比例", "Reset zoom"),
               class: "min-w-[3.5rem] px-2 py-1.5 hover:bg-white/15 text-center font-mono text-slate-100 transition-colors",
               onclick: move |_| {
                 scale.set(1.0);
@@ -361,7 +364,7 @@ fn LightboxModal(
             }
             button {
               r#type: "button",
-              "aria-label": "放大",
+              "aria-label": lang.pick("放大", "Zoom in"),
               class: "px-2.5 py-1.5 hover:bg-white/15 text-slate-200 font-semibold transition-colors",
               onclick: move |_| scale.set(step_zoom(scale(), true)),
               "+"
@@ -375,14 +378,14 @@ fn LightboxModal(
               tx.set(0.0);
               ty.set(0.0);
             },
-            "重置"
+            {lang.pick("重置", "Reset")}
           }
           if let Some(trailing) = toolbar_trailing {
             {trailing}
           }
           button {
             r#type: "button",
-            "aria-label": "关闭预览",
+            "aria-label": lang.pick("关闭预览", "Close preview"),
             class: "rounded-lg border border-white/15 bg-white/10 hover:bg-white/20 px-2.5 py-1.5 font-semibold text-white transition-colors",
             onclick: move |_| {
               open.set(false);
@@ -452,7 +455,7 @@ fn LightboxModal(
       // 底部操作提示
       div {
         class: "pointer-events-none pb-3 text-center text-[11px] text-slate-400",
-        "滚轮缩放 · 拖拽平移 · 双击切换 180% · 按 Esc 关闭"
+        {lang.pick("滚轮缩放 · 拖拽平移 · 双击切换 180% · 按 Esc 关闭", "Scroll to zoom · Drag to pan · Double-click to toggle 180% · Press Esc to close")}
       }
     }
   }
@@ -470,6 +473,7 @@ pub fn ZoomableDiagram(
   #[props(default)] eager: bool,
 ) -> Element {
   let mut open = use_signal(|| false);
+  let lang = crate::widget_language();
   let mut theme_mode = use_signal(|| ThemeOverride::FollowSite);
 
   let dark_src = dark_src.filter(|s| !s.is_empty());
@@ -483,16 +487,15 @@ pub fn ZoomableDiagram(
   let light_size = light_size.or_else(|| legacy_webp_size(&light_src));
   let dark_size = dark_size.or_else(|| dark_src.as_deref().and_then(legacy_webp_size));
   let loading_attr = if eager { "eager" } else { "lazy" };
-  let aria_open = if alt.is_empty() {
-    if is_dual {
-      "放大查看架构图".to_string()
-    } else {
-      "放大查看图片".to_string()
-    }
-  } else if is_dual {
-    format!("放大查看架构图：{alt}")
+  let action = if is_dual {
+    lang.pick("放大查看架构图", "Enlarge diagram")
   } else {
-    format!("放大查看图片：{alt}")
+    lang.pick("放大查看图片", "Enlarge image")
+  };
+  let aria_open = if alt.is_empty() {
+    action.to_string()
+  } else {
+    format!("{action}{}{alt}", lang.pick("：", " — "))
   };
   let caption = if !title.is_empty() { title.clone() } else { alt.clone() };
   let card_class = if is_dual {
@@ -507,7 +510,7 @@ pub fn ZoomableDiagram(
         r#type: "button",
         class: "rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 px-2.5 py-1.5 font-medium text-slate-200 transition-colors",
         onclick: move |_| theme_mode.set(theme_mode().next()),
-        "{theme_mode().label()}"
+        "{theme_mode().label(lang)}"
       }
     }
   });
@@ -519,14 +522,14 @@ pub fn ZoomableDiagram(
         target: "_blank",
         rel: "noopener",
         class: "dark:hidden rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 px-2.5 py-1.5 font-medium text-slate-200 no-underline transition-colors",
-        "原图 ↗"
+        {lang.pick("原图 ↗", "Original ↗")}
       }
       a {
         href: "{dark}",
         target: "_blank",
         rel: "noopener",
         class: "hidden dark:inline-flex rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 px-2.5 py-1.5 font-medium text-slate-200 no-underline transition-colors",
-        "原图 ↗"
+        {lang.pick("原图 ↗", "Original ↗")}
       }
     },
     (Some(dark), ThemeOverride::Dark) => rsx! {
@@ -535,7 +538,7 @@ pub fn ZoomableDiagram(
         target: "_blank",
         rel: "noopener",
         class: "rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 px-2.5 py-1.5 font-medium text-slate-200 no-underline transition-colors",
-        "原图 ↗"
+        {lang.pick("原图 ↗", "Original ↗")}
       }
     },
     _ => rsx! {
@@ -544,13 +547,13 @@ pub fn ZoomableDiagram(
         target: "_blank",
         rel: "noopener",
         class: "rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 px-2.5 py-1.5 font-medium text-slate-200 no-underline transition-colors",
-        "原图 ↗"
+        {lang.pick("原图 ↗", "Original ↗")}
       }
     },
   });
 
   rsx! {
-    figure { class: "not-prose my-8",
+    figure { class: "not-prose my-8", lang: lang.pick("zh-CN", "en"),
       div {
         role: "button",
         tabindex: "0",
@@ -594,7 +597,7 @@ pub fn ZoomableDiagram(
             class: "max-w-full h-auto block mx-auto select-none",
           }
         }
-        {zoom_hint_badge("放大检视")}
+        {zoom_hint_badge(lang.pick("放大检视", "Zoom in"))}
       }
       if !title.is_empty() {
         figcaption { class: "text-center text-sm text-slate-500 dark:text-slate-400 mt-3 italic",
@@ -664,6 +667,7 @@ fn try_open_mermaid_viewer(
 #[component]
 pub fn ZoomableMermaid(code_text: String, #[props(default)] block_id: Option<String>) -> Element {
   let open = use_signal(|| false);
+  let lang = crate::widget_language();
   let svg_snapshot = use_signal(|| None::<String>);
 
   let bid = block_id.unwrap_or_default();
@@ -673,8 +677,8 @@ pub fn ZoomableMermaid(code_text: String, #[props(default)] block_id: Option<Str
   } else {
     format!("mermaid-pre-{:016x}", fnv1a_64(code_text.as_bytes()))
   };
-  let caption = mermaid_caption(&code_text);
-  let aria_open = format!("放大查看{caption}");
+  let caption = mermaid_caption(&code_text, lang);
+  let aria_open = format!("{}{caption}", lang.pick("放大查看", "Enlarge "));
   let escaped_src = escape_markup(&code_text);
 
   let pre_id_click = pre_id.clone();
@@ -685,6 +689,7 @@ pub fn ZoomableMermaid(code_text: String, #[props(default)] block_id: Option<Str
       id: if has_bid { "{bid}" },
       "data-block-id": if has_bid { "{bid}" },
       class: "not-prose my-6",
+      lang: lang.pick("zh-CN", "en"),
       div {
         role: "button",
         tabindex: "0",
@@ -705,11 +710,12 @@ pub fn ZoomableMermaid(code_text: String, #[props(default)] block_id: Option<Str
           // 否则 flex 里的 pre 收缩到内容宽度，与 svg 的 100% 互相依赖，图被压得很小。
           pre {
             id: "{pre_id}",
+            lang: crate::article_language(),
             class: "mermaid w-full [&>svg]:mx-auto",
             dangerous_inner_html: "{escaped_src}",
           }
         }
-        {zoom_hint_badge("放大检视")}
+        {zoom_hint_badge(lang.pick("放大检视", "Zoom in"))}
       }
 
       if open() {
@@ -720,6 +726,7 @@ pub fn ZoomableMermaid(code_text: String, #[props(default)] block_id: Option<Str
             aria_label: aria_open.clone(),
             div {
               class: "rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80 shadow-2xl p-5 sm:p-8 pointer-events-none select-none",
+              lang: crate::article_language(),
               dangerous_inner_html: "{svg_html}",
             }
           }
@@ -732,6 +739,52 @@ pub fn ZoomableMermaid(code_text: String, #[props(default)] block_id: Option<Str
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn viewer_and_code_actions_follow_the_language_context() {
+    #[component]
+    fn Example(language: Language) -> Element {
+      use_context_provider(|| Signal::new(language));
+      use_context_provider(|| Language::Zh);
+      let open = use_signal(|| true);
+      let content = "![Plan](/plan.light.svg)\n\n![Photo](/photo.png)\n\n```mermaid\nsequenceDiagram\n  A->>B: ping\n```\n\n:::code-tabs\n```rust\nlet x = 1;\n```\n```js\nlet x = 2;\n```\n:::\n";
+      rsx! {
+        crate::Markdown { content, blog_id: "example" }
+        crate::OnThisPage {
+          title: "Contents",
+          entries: crate::heading_outline("## 一\n## 二\n## 三\n"),
+        }
+        LightboxModal { open, caption: "Plan", aria_label: "Plan", "Example" }
+      }
+    }
+    let en = dioxus_ssr::render_element(rsx! { Example { language: Language::En } });
+    let zh = dioxus_ssr::render_element(rsx! { Example { language: Language::Zh } });
+    for part in ["<ul", "<pre", "<nav", "<figure", "<div role=\"dialog\""] {
+      let start = en.find(part).expect("widget not rendered");
+      let tag = en[start..].split('>').next().unwrap();
+      let language = if matches!(part, "<ul" | "<pre") { "zh-CN" } else { "en" };
+      assert!(tag.contains(&format!(r#"lang="{language}""#)), "{tag}");
+    }
+    for (english, chinese) in [
+      ("Compare code", "代码对比"),
+      ("Copy", "复制"),
+      ("Enlarge diagram", "放大查看架构图"),
+      ("Enlarge image", "放大查看图片"),
+      ("Enlarge Mermaid sequence diagram", "放大查看Mermaid 时序图"),
+      ("Zoom out", "缩小"),
+      ("Zoom in", "放大"),
+      ("Reset zoom", "重置缩放比例"),
+      ("Close preview", "关闭预览"),
+      ("Press Esc to close", "按 Esc 关闭"),
+    ] {
+      assert!(en.contains(english) && !en.contains(chinese), "expected {english} in English");
+      assert!(zh.contains(chinese) && !zh.contains(english), "expected {chinese} in Chinese");
+    }
+    for html in [en, zh] {
+      assert!(html.contains("sequenceDiagram") && html.contains("ping"));
+      assert!(html.contains("Plan") && html.contains("Photo"));
+    }
+  }
 
   #[test]
   fn only_legacy_webp_covers_have_a_fixed_fallback() {
@@ -753,11 +806,14 @@ mod tests {
 
   #[test]
   fn mermaid_caption_detects_common_diagram_kinds() {
-    assert_eq!(mermaid_caption("flowchart LR\n  A --> B"), "Mermaid 流程图");
-    assert_eq!(mermaid_caption("%% comment\nsequenceDiagram\n  A->>B: hi"), "Mermaid 时序图");
-    assert_eq!(mermaid_caption("stateDiagram-v2\n  [*] --> S1"), "Mermaid 状态图");
-    assert_eq!(mermaid_caption("architecture-beta\n  service api"), "Mermaid 架构图");
-    assert_eq!(mermaid_caption("unknownDiagram\n  foo"), "Mermaid 图表");
+    assert_eq!(mermaid_caption("flowchart LR\n  A --> B", Language::Zh), "Mermaid 流程图");
+    assert_eq!(
+      mermaid_caption("%% comment\nsequenceDiagram\n  A->>B: hi", Language::Zh),
+      "Mermaid 时序图"
+    );
+    assert_eq!(mermaid_caption("stateDiagram-v2\n  [*] --> S1", Language::Zh), "Mermaid 状态图");
+    assert_eq!(mermaid_caption("architecture-beta\n  service api", Language::Zh), "Mermaid 架构图");
+    assert_eq!(mermaid_caption("unknownDiagram\n  foo", Language::Zh), "Mermaid 图表");
   }
 
   #[test]

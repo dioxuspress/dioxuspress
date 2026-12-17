@@ -24,6 +24,7 @@ use std::sync::{OnceLock, RwLock};
 use std::task::{Context, Poll};
 use std::time::UNIX_EPOCH;
 
+use crate::i18n::{request_language, Language};
 use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::Request;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -59,7 +60,7 @@ pub fn bump_content_epoch() -> u64 {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct CacheKey {
   uri: String,
-  lang: String,
+  lang: &'static str,
   theme: String,
 }
 
@@ -168,7 +169,7 @@ fn classify_path(path: &str) -> RouteClass {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Anonymity {
-  Anonymous { lang: String, theme: String },
+  Anonymous { theme: String },
   AuthenticatedOrSensitive,
 }
 
@@ -178,7 +179,6 @@ fn inspect_anonymity(headers: &HeaderMap) -> Anonymity {
     return Anonymity::AuthenticatedOrSensitive;
   }
 
-  let mut lang = String::new();
   let mut theme = String::new();
 
   for raw_cookie in headers.get_all(header::COOKIE) {
@@ -200,7 +200,6 @@ fn inspect_anonymity(headers: &HeaderMap) -> Anonymity {
           if val.len() > 16 || !val.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
             return Anonymity::AuthenticatedOrSensitive;
           }
-          lang = val.to_ascii_lowercase();
         }
         "site_theme" => {
           if val.len() > 32
@@ -215,7 +214,7 @@ fn inspect_anonymity(headers: &HeaderMap) -> Anonymity {
     }
   }
 
-  Anonymity::Anonymous { lang, theme }
+  Anonymity::Anonymous { theme }
 }
 
 /// RFC 9110 §13.1.2 弱比较：剥离可选 `W/` 前缀后比对引号包裹的实体标签，支持 `*` 与逗号分隔列表。
@@ -432,7 +431,7 @@ fn response_forbids_public_cache(headers: &HeaderMap) -> bool {
 /// 当流式响应超过 `MAX_CACHEABLE_BODY_BYTES` 时，把已读帧与剩余未读流无损拼接透传，
 /// 彻底杜绝超过 4 MiB 被静默截断为空 200 OK 的数据损坏。
 struct ReplayBody {
-  buffered: VecDeque<Bytes>,
+  buffered: VecDeque<Result<http_body::Frame<Bytes>, axum::Error>>,
   rest: Body,
 }
 
@@ -446,7 +445,7 @@ impl HttpBody for ReplayBody {
   ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
     let this = self.get_mut();
     if let Some(chunk) = this.buffered.pop_front() {
-      return Poll::Ready(Some(Ok(http_body::Frame::data(chunk))));
+      return Poll::Ready(Some(chunk));
     }
     Pin::new(&mut this.rest).poll_frame(cx)
   }
@@ -463,69 +462,120 @@ async fn collect_up_to_limit(mut body: Body, limit: usize) -> CollectResult {
   }
   let mut chunks: VecDeque<Bytes> = VecDeque::new();
   let mut total = 0usize;
-  loop {
-    let next = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await;
-    match next {
-      Some(Ok(frame)) => {
-        if let Ok(data) = frame.into_data() {
-          if data.is_empty() {
-            continue;
-          }
-          total = total.saturating_add(data.len());
-          chunks.push_back(data);
-          if total > limit {
-            return CollectResult::Overflow(Body::new(ReplayBody { buffered: chunks, rest: body }));
-          }
-        }
-      }
-      Some(Err(_)) => {
-        return CollectResult::Overflow(Body::new(ReplayBody { buffered: chunks, rest: body }));
-      }
-      None => {
-        if chunks.len() == 1 {
-          if let Some(only) = chunks.pop_front() {
-            return CollectResult::Complete(only);
-          }
-        }
-        let mut out = Vec::with_capacity(total);
-        for c in chunks {
-          out.extend_from_slice(&c);
-        }
-        return CollectResult::Complete(Bytes::from(out));
-      }
+  while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+    let Some(data) = frame.as_ref().ok().and_then(|frame| frame.data_ref()) else {
+      // Replay trailers and stream errors instead of caching an incomplete page.
+      let mut buffered: VecDeque<_> =
+        chunks.into_iter().map(|c| Ok(http_body::Frame::data(c))).collect();
+      buffered.push_back(frame);
+      return CollectResult::Overflow(Body::new(ReplayBody { buffered, rest: body }));
+    };
+    if data.is_empty() {
+      continue;
+    }
+    total = total.saturating_add(data.len());
+    chunks.push_back(data.clone());
+    if total > limit {
+      let buffered = chunks.into_iter().map(|c| Ok(http_body::Frame::data(c))).collect();
+      return CollectResult::Overflow(Body::new(ReplayBody { buffered, rest: body }));
     }
   }
+  if chunks.len() == 1 {
+    return CollectResult::Complete(chunks.pop_front().unwrap_or_default());
+  }
+  let mut out = Vec::with_capacity(total);
+  for chunk in chunks {
+    out.extend_from_slice(&chunk);
+  }
+  CollectResult::Complete(Bytes::from(out))
+}
+
+// Dioxus streams a static index.html prefix. Only replace the root tag in the
+// framework template, before hashing or compression. Keep the rest as bytes so
+// large pages and UTF-8 split across frames do not require whole-body buffering.
+async fn english_root(mut resp: Response) -> Response {
+  const ZH: &[u8] = br#"<html lang="zh-CN">"#;
+  const EN: &[u8] = br#"<html lang="en">"#;
+  let headers = resp.headers();
+  if headers.contains_key(header::CONTENT_ENCODING)
+    || !headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|mime| {
+      mime.split(';').next().is_some_and(|v| v.trim().eq_ignore_ascii_case("text/html"))
+    })
+  {
+    return resp;
+  }
+  let body = resp.body_mut();
+  let mut prefix = Vec::new();
+  let mut buffered = VecDeque::new();
+  while prefix.len() < 128 {
+    let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut *body).poll_frame(cx)).await else {
+      break;
+    };
+    let Some(data) = frame.as_ref().ok().and_then(|f| f.data_ref()) else {
+      buffered.push_back(frame);
+      break;
+    };
+    let n = data.len().min(128 - prefix.len());
+    prefix.extend_from_slice(&data[..n]);
+    if n < data.len() {
+      buffered.push_back(Ok(http_body::Frame::data(data.slice(n..))));
+    }
+    let trimmed = prefix.trim_ascii_start();
+    let root = trimmed.strip_prefix(b"<!DOCTYPE html>").unwrap_or(trimmed).trim_ascii_start();
+    if root.starts_with(ZH) {
+      let start = prefix.len() - root.len();
+      prefix.splice(start..start + ZH.len(), EN.iter().copied());
+      resp.headers_mut().remove(header::CONTENT_LENGTH);
+      break;
+    }
+    if !b"<!DOCTYPE html>".starts_with(trimmed) && !ZH.starts_with(root) {
+      break;
+    }
+  }
+  if !prefix.is_empty() {
+    buffered.push_front(Ok(http_body::Frame::data(Bytes::from(prefix))));
+  }
+  let body = resp.body_mut();
+  *body = Body::new(ReplayBody { buffered, rest: std::mem::take(body) });
+  resp
 }
 
 /// Axum 条件缓存中间件：挂在 `CompressionLayer` 内侧，使 `304` 短路在 SSR 与压缩之前完成。
-pub async fn conditional_cache_mw(req: Request, next: Next) -> Response {
-  let path = req.uri().path();
-  match classify_path(path) {
-    RouteClass::StaticAsset => return next.run(req).await,
-    RouteClass::PrivateDynamic => {
-      return enforce_private_no_store(next.run(req).await);
+pub async fn conditional_cache_mw(mut req: Request, next: Next) -> Response {
+  let class = classify_path(req.uri().path());
+  if class == RouteClass::StaticAsset {
+    return next.run(req).await;
+  }
+  let language = request_language(req.uri(), req.headers());
+  req.extensions_mut().insert(language);
+  let render = |req: Request| async move {
+    let localize = language == Language::En && req.method() == Method::GET;
+    let response = next.run(req).await;
+    if localize {
+      english_root(response).await
+    } else {
+      response
     }
-    RouteClass::AnonymousReadOnly => {}
-  }
-
+  };
+  let path = req.uri().path();
   let method = req.method().clone();
-  if method != Method::GET && method != Method::HEAD {
-    return enforce_private_no_store(next.run(req).await);
+  if class == RouteClass::PrivateDynamic || (method != Method::GET && method != Method::HEAD) {
+    return enforce_private_no_store(render(req).await);
   }
 
-  let Anonymity::Anonymous { lang, theme } = inspect_anonymity(req.headers()) else {
-    return enforce_private_no_store(next.run(req).await);
+  let Anonymity::Anonymous { theme } = inspect_anonymity(req.headers()) else {
+    return enforce_private_no_store(render(req).await);
   };
 
   let uri_str =
     req.uri().path_and_query().map(|pq| pq.as_str()).unwrap_or_else(|| req.uri().path());
   if uri_str.len() > MAX_URI_KEY_LEN {
-    let mut resp = next.run(req).await;
+    let mut resp = render(req).await;
     ensure_vary_cookie(resp.headers_mut());
     return resp;
   }
 
-  let key = CacheKey { uri: uri_str.to_string(), lang, theme };
+  let key = CacheKey { uri: uri_str.to_string(), lang: language.pick("zh", "en"), theme };
   let epoch = current_content_epoch();
   let source_stamp = probe_source_stamp(path);
   let inm =
@@ -545,7 +595,7 @@ pub async fn conditional_cache_mw(req: Request, next: Next) -> Response {
     }
   }
 
-  let resp = next.run(req).await;
+  let resp = render(req).await;
   if resp.status() != StatusCode::OK {
     return resp;
   }
@@ -673,6 +723,98 @@ mod tests {
     assert_eq!(classify_path("/topics/42"), RouteClass::PrivateDynamic);
     assert_eq!(classify_path("/course/rust-basics"), RouteClass::PrivateDynamic);
     assert_eq!(classify_path("/api/docs/content"), RouteClass::PrivateDynamic);
+  }
+
+  #[tokio::test]
+  async fn incomplete_html_replays_stream_errors_instead_of_caching_a_prefix() {
+    let stream = ReplayBody {
+      buffered: VecDeque::from([
+        Ok(http_body::Frame::data(Bytes::from_static(b"<html"))),
+        Err(axum::Error::new(std::io::Error::other("stream stopped"))),
+      ]),
+      rest: Body::empty(),
+    };
+    let resp = Response::builder()
+      .header(header::CONTENT_TYPE, "text/html")
+      .body(Body::new(stream))
+      .unwrap();
+    let CollectResult::Overflow(body) =
+      collect_up_to_limit(english_root(resp).await.into_body(), 128).await
+    else {
+      panic!("incomplete HTML must not receive an ETag");
+    };
+    assert!(axum::body::to_bytes(body, 128).await.is_err());
+  }
+
+  #[tokio::test]
+  async fn html_root_can_span_frames_without_clipping_the_body() {
+    let suffix = "汉".repeat(MAX_CACHEABLE_BODY_BYTES / 3 + 1);
+    let html = format!("<!DOCTYPE html>\n<html lang=\"zh-CN\"><body>{suffix}</body></html>");
+    let bytes = Bytes::from(html.clone());
+    let body = ReplayBody {
+      buffered: (0..35).map(|i| Ok(http_body::Frame::data(bytes.slice(i..i + 1)))).collect(),
+      rest: Body::from(bytes.slice(35..)),
+    };
+    let resp = Response::builder()
+      .header(header::CONTENT_LENGTH, html.len())
+      .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+      .body(Body::new(body))
+      .unwrap();
+    let resp = english_root(resp).await;
+    assert!(!resp.headers().contains_key(header::CONTENT_LENGTH));
+    let CollectResult::Overflow(body) =
+      collect_up_to_limit(resp.into_body(), MAX_CACHEABLE_BODY_BYTES).await
+    else {
+      panic!("large response must stay uncached");
+    };
+    let result = axum::body::to_bytes(body, html.len()).await.unwrap();
+    assert_eq!(result.as_ref(), html.replacen("zh-CN", "en", 1).as_bytes());
+  }
+
+  #[tokio::test]
+  async fn html_language_matches_the_request_and_separates_etags() {
+    use axum::response::Html;
+    let page = || async {
+      Html(
+        r#"<!DOCTYPE html>
+<html lang="zh-CN"><body><p lang="zh-CN">中文</p></body></html>"#,
+      )
+    };
+    let app = Router::new()
+      .route("/docs/language", get(page))
+      .route("/me", get(page))
+      .route("/docs/plain", get(|| async { r#"<html lang="zh-CN">"# }))
+      .layer(axum::middleware::from_fn(conditional_cache_mw));
+    let mut en_tag = None;
+    for (uri, cookie, expected) in [
+      ("/docs/language", Some("site_lang=en"), "en"),
+      ("/docs/language", Some("site_lang=EN"), "zh-CN"),
+      ("/docs/language", Some("site_lang=zh; site_lang=en"), "zh-CN"),
+      ("/docs/language?lang=zh", Some("site_lang=en"), "zh-CN"),
+      ("/docs/language?lang=en", Some("site_lang=zh"), "en"),
+      ("/docs/language?lang=fr", Some("site_lang=en"), "en"),
+      ("/docs/language?lang=%65n", None, "en"),
+      ("/docs/language", None, "zh-CN"),
+      ("/me", Some("session=test; site_lang=en"), "en"),
+    ] {
+      let previous = if expected == "en" { None } else { en_tag.as_deref() };
+      let resp = send(&app, uri, cookie, previous).await;
+      assert_eq!(resp.status(), StatusCode::OK, "{uri} {cookie:?}");
+      if en_tag.is_none() {
+        en_tag = Some(resp.headers()[header::ETAG].to_str().unwrap().to_owned());
+      }
+      let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+      let body = std::str::from_utf8(&bytes).unwrap();
+      assert!(body.contains(&format!(r#"<html lang="{expected}">"#)), "{uri} {cookie:?} {body}");
+      assert!(body.contains(r#"<p lang="zh-CN">中文</p>"#));
+    }
+    let cached = send(&app, "/docs/language", Some("site_lang=en"), en_tag.as_deref()).await;
+    assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+    let plain = send(&app, "/docs/plain?lang=en", None, None).await;
+    assert_eq!(
+      axum::body::to_bytes(plain.into_body(), 128).await.unwrap(),
+      r#"<html lang="zh-CN">"#
+    );
   }
 
   #[tokio::test]
