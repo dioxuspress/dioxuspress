@@ -110,9 +110,42 @@ fn PurchaseForm(item: Item, pricing: Pricing) -> Element {
   let mut message = use_signal(String::new);
   let mut qr = use_signal(String::new);
   let mut out_trade_no = use_signal(String::new);
+  let mut qr_provider = use_signal(String::new);
 
   // 课程付款后刷新页面解锁；打赏没有要解锁的，停在感谢页。
   let is_tip = matches!(item, Item::Tip { .. });
+
+  // 扫码后自动轮询订单状态（每 3s 查一次，最多 100 次 ≈ 5 分钟；
+  // 弹窗关闭导致组件卸载时，Dioxus 自动取消绑定的异步任务）。
+  use_effect(move || {
+    let cur_status = status();
+    let otn = out_trade_no();
+    if cur_status == "qr" && !otn.is_empty() {
+      #[cfg(target_arch = "wasm32")]
+      spawn(async move {
+        for _ in 0..100 {
+          widgets::browser::sleep_ms(3000).await;
+          if status.peek().as_str() != "qr" || out_trade_no.peek().as_str() != otn {
+            break;
+          }
+          if *checking.peek() {
+            continue;
+          }
+          if let Ok(s) = query_order(otn.clone()).await {
+            if s.paid {
+              status.set("paid".to_string());
+              if !is_tip {
+                widgets::browser::sleep_ms(800).await;
+                widgets::browser::reload();
+              }
+              break;
+            }
+          }
+        }
+      });
+    }
+  });
+
   let pay_with = provider.clone();
   let start_pay = move |_| {
     let Some(prov) = pay_with.clone() else {
@@ -135,6 +168,7 @@ fn PurchaseForm(item: Item, pricing: Pricing) -> Element {
             widgets::browser::navigate(&init.payload);
           }
           "qrcode" => {
+            qr_provider.set(init.provider.clone());
             out_trade_no.set(init.out_trade_no.clone());
             qr.set(qr_svg(&init.payload));
             status.set("qr".to_string());
@@ -195,6 +229,9 @@ fn PurchaseForm(item: Item, pricing: Pricing) -> Element {
               div {
                   class: "mx-auto w-48 [&>svg]:w-48 [&>svg]:h-48",
                   dangerous_inner_html: "{qr}"
+              }
+              if qr_provider() == "wechat" {
+                  p { class: "mt-2 text-center text-xs text-slate-500 dark:text-slate-400", "{t(lang, \"pay.scan_wechat_hint\")}" }
               }
               Button {
                   class: "mt-4 w-full font-semibold",
@@ -263,7 +300,8 @@ pub fn TipJar(source: String, signed_in: bool, on_sign_in: EventHandler<()>) -> 
   let lang = current_lang();
   let mut open = use_signal(|| false);
   let configured = use_resource(|| async move { payment_providers().await.unwrap_or_default() });
-  if configured.read().as_ref().is_none_or(|c| c.is_empty()) {
+  let configured_list = configured.read().clone().unwrap_or_default();
+  if configured_list.is_empty() {
     return rsx! {};
   }
   rsx! {
@@ -284,7 +322,7 @@ pub fn TipJar(source: String, signed_in: bool, on_sign_in: EventHandler<()>) -> 
                           span { class: "sr-only", "{t(lang, \"pay.close\")}" }
                       }
                       if open() {
-                          TipForm { source: source.clone() }
+                          TipForm { source: source.clone(), configured: configured_list.clone() }
                       }
                   }
               }
@@ -302,9 +340,11 @@ pub fn TipJar(source: String, signed_in: bool, on_sign_in: EventHandler<()>) -> 
 
 /// 档位选择 + 购买表单。换档位时表单重新挂载（`key`），从选支付方式开始。
 #[component]
-fn TipForm(source: String) -> Element {
+fn TipForm(source: String, configured: Vec<String>) -> Element {
   let lang = current_lang();
   let region = use_region();
+  let methods = methods_for(region, &configured);
+  let first_provider = methods.first().cloned();
   let mut tier = use_signal(|| 1u32);
   let item_class = move |i: u32| {
     if tier() == i {
@@ -326,7 +366,15 @@ fn TipForm(source: String) -> Element {
           on_value_change: move |v: String| if let Ok(i) = v.parse() { tier.set(i) },
           for i in 0..TIP_TIERS.len() as u32 {
               {
-                  let label = tip_pricing(i as usize).map(|p| p.list_price(region).label()).unwrap_or_default();
+                  let label = tip_pricing(i as usize)
+                    .map(|p| {
+                      first_provider
+                        .as_deref()
+                        .and_then(|prov| p.quote(prov, region).ok())
+                        .unwrap_or_else(|| p.list_price(region))
+                        .label()
+                    })
+                    .unwrap_or_default();
                   rsx! { ToggleGroupItem { key: "{i}", value: "{i}", class: item_class(i), "{label}" } }
               }
           }

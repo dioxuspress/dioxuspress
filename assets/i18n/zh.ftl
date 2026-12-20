@@ -310,6 +310,7 @@ pay.close = 关闭
 pay.bad_credential = 不支持的支付凭据
 pay.not_yet = 尚未到账；完成支付后再点刷新
 pay.scan = 扫码支付
+pay.scan_wechat_hint = 请用微信「扫一扫」完成支付（暂不支持长按或相册识别），付款后页面将自动刷新解锁。
 pay.i_paid = 我已支付，刷新状态
 pay.success = 支付成功，正在解锁…
 pay.choose = 选择支付方式，金额
