@@ -109,11 +109,18 @@ fn build_post_v3(cfg: &WechatConfig, url_path: &str, body: String) -> Result<Pay
   })
 }
 
+/// 微信支付 v3 `description` 字段上限为 127 字符；按 Unicode 标量值安全截断避免 PARAM_ERROR。
+const MAX_DESCRIPTION_CHARS: usize = 127;
+
+fn truncate_description(description: &str) -> String {
+  description.chars().take(MAX_DESCRIPTION_CHARS).collect()
+}
+
 fn native_body(cfg: &WechatConfig, out_trade_no: &str, description: &str, amount: i64) -> String {
   serde_json::json!({
     "appid": cfg.appid,
     "mchid": cfg.mchid,
-    "description": description,
+    "description": truncate_description(description),
     "out_trade_no": out_trade_no,
     "notify_url": cfg.notify_url,
     "amount": { "total": amount, "currency": "CNY" },
@@ -131,7 +138,7 @@ fn h5_body(
   serde_json::json!({
     "appid": cfg.appid,
     "mchid": cfg.mchid,
-    "description": description,
+    "description": truncate_description(description),
     "out_trade_no": out_trade_no,
     "notify_url": cfg.notify_url,
     "amount": { "total": amount, "currency": "CNY" },
@@ -542,5 +549,26 @@ mod tests {
     // 缺 out_trade_no → Parse 错误。
     let tx: serde_json::Value = serde_json::from_str(r#"{"trade_state":"SUCCESS"}"#).unwrap();
     assert!(matches!(p.parse_notify(&NotifyPayload::Json(tx)), Err(PayError::Parse(_))));
+  }
+
+  #[test]
+  fn build_order_truncates_unicode_description_to_127_chars() {
+    let p = WechatProvider::new(test_cfg(vec![0u8; 32]));
+    let long_subject = "纯Rust强化学习专栏".repeat(20); // 200 chars > 127
+    let req = OrderRequest {
+      out_trade_no: "RIE_LONG_DESC".into(),
+      subject: long_subject,
+      amount_cents: 1,
+      currency: "CNY".into(),
+      scene: "native".into(),
+      client_ip: None,
+      return_path: String::new(),
+    };
+    let OrderCall::Http(pr) = p.build_order(&req).unwrap() else {
+      panic!("expected http native order");
+    };
+    let parsed: serde_json::Value = serde_json::from_str(&pr.body).unwrap();
+    let desc = parsed["description"].as_str().unwrap();
+    assert_eq!(desc.chars().count(), MAX_DESCRIPTION_CHARS);
   }
 }

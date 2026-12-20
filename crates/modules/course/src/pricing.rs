@@ -103,12 +103,22 @@ impl Pricing {
 }
 
 /// 该地区给出的支付方式（按展示顺序），只保留服务端已配置的网关（DI4）。
+/// 海外未配置 Stripe 时回退展示已配置的国内网关（人民币结算），避免单微信/支付宝站点海外访客无路可付。
 pub fn methods_for(region: Region, configured: &[String]) -> Vec<String> {
   let order: &[&str] = match region {
     Region::Mainland => &["alipay", "wechat", "stripe"],
     Region::Overseas => &["stripe"],
   };
-  order.iter().filter(|m| configured.iter().any(|c| c == *m)).map(|m| m.to_string()).collect()
+  let matched: Vec<String> =
+    order.iter().filter(|m| configured.iter().any(|c| c == *m)).map(|m| m.to_string()).collect();
+  if !matched.is_empty() || region == Region::Mainland {
+    return matched;
+  }
+  ["alipay", "wechat"]
+    .iter()
+    .filter(|m| configured.iter().any(|c| c == *m))
+    .map(|m| m.to_string())
+    .collect()
 }
 
 /// 支付渠道名的 i18n key。
@@ -230,8 +240,14 @@ mod tests {
     assert_eq!(methods_for(Region::Overseas, &all), ["stripe"]);
     let domestic = vec!["alipay".to_string(), "wechat".to_string()];
     assert_eq!(methods_for(Region::Mainland, &domestic), ["alipay", "wechat"]);
-    // 海外且没配 Stripe：没有可用方式（界面提示切换地区）
-    assert!(methods_for(Region::Overseas, &domestic).is_empty());
+    // 海外且没配 Stripe：回退展示已配置的国内网关，避免单微信/支付宝站点海外访客无可用方式
+    assert_eq!(methods_for(Region::Overseas, &domestic), ["alipay", "wechat"]);
+    let wechat_only = vec!["wechat".to_string()];
+    assert_eq!(methods_for(Region::Mainland, &wechat_only), ["wechat"]);
+    assert_eq!(methods_for(Region::Overseas, &wechat_only), ["wechat"]);
+    // 服务端未配置任何网关时仍为空
+    assert!(methods_for(Region::Mainland, &[]).is_empty());
+    assert!(methods_for(Region::Overseas, &[]).is_empty());
   }
 
   #[test]

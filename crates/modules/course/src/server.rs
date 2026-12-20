@@ -2245,21 +2245,39 @@ pub async fn handle_wechat_notify(
 ) -> (u16, String) {
   use module_payment::{pipeline, NotifyPayload, PaymentProvider};
 
-  let ok = || (200u16, "{\"code\":\"SUCCESS\"}".to_string());
+  let ok = || (200u16, "{\"code\":\"SUCCESS\",\"message\":\"成功\"}".to_string());
   let fail = |m: &str| (500u16, format!("{{\"code\":\"FAIL\",\"message\":\"{m}\"}}"));
+
+  let get = |k: &str| headers.get(k).map(|s| s.as_str()).unwrap_or("");
+  let (ts, nonce, sig, serial, request_id) = (
+    get("wechatpay-timestamp"),
+    get("wechatpay-nonce"),
+    get("wechatpay-signature"),
+    get("wechatpay-serial"),
+    get("request-id"),
+  );
 
   let provider = match module_payment::wechat::WechatProvider::from_env() {
     Ok(p) => p,
     Err(e) => {
-      tracing::error!(target: "pay_audit", error = %e, "wechat notify: provider not configured");
+      tracing::error!(
+        target: "pay_audit",
+        error = %e,
+        serial = %serial,
+        request_id = %request_id,
+        "wechat notify: provider not configured"
+      );
       return fail("unconfigured");
     }
   };
   let cfg = provider.config();
-  let get = |k: &str| headers.get(k).map(|s| s.as_str()).unwrap_or("");
-  let (ts, nonce, sig) =
-    (get("wechatpay-timestamp"), get("wechatpay-nonce"), get("wechatpay-signature"));
   if ts.is_empty() || nonce.is_empty() || sig.is_empty() {
+    tracing::warn!(
+      target: "pay_audit",
+      serial = %serial,
+      request_id = %request_id,
+      "wechat notify: missing signature headers"
+    );
     return fail("missing signature headers");
   }
   // 0) S6：时间戳新鲜度。签名覆盖 ts，但不限制时效；拒绝 ±5 分钟外的
@@ -2268,7 +2286,13 @@ pub async fn handle_wechat_notify(
     Ok(ts_secs) => {
       let skew = (chrono::Utc::now().timestamp() - ts_secs).abs();
       if skew > 300 {
-        tracing::warn!(target: "pay_audit", skew, "wechat notify: stale timestamp");
+        tracing::warn!(
+          target: "pay_audit",
+          skew,
+          serial = %serial,
+          request_id = %request_id,
+          "wechat notify: stale timestamp"
+        );
         return fail("stale timestamp");
       }
     }
@@ -2276,7 +2300,14 @@ pub async fn handle_wechat_notify(
   }
   // 1) 验签（宿主侧，不入 provider trait）。
   if !module_payment::wechat::verify_notify(cfg, ts, nonce, &body, sig) {
-    tracing::warn!(target: "pay_audit", "wechat notify: signature verify failed");
+    let is_sign_probe = sig.starts_with("WECHATPAY/SIGNTEST/");
+    tracing::warn!(
+      target: "pay_audit",
+      serial = %serial,
+      request_id = %request_id,
+      is_sign_probe,
+      "wechat notify: signature verify failed"
+    );
     return fail("bad signature");
   }
   // 2) 解密 resource（宿主侧）。
@@ -2320,6 +2351,8 @@ pub async fn handle_wechat_notify(
   tracing::info!(
     target: "pay_audit",
     provider = "wechat",
+    serial = %serial,
+    request_id = %request_id,
     out_trade_no = %tx["out_trade_no"].as_str().unwrap_or(""),
     trade_state = %tx["trade_state"].as_str().unwrap_or(""),
     total = tx["amount"]["total"].as_i64().unwrap_or(-1),

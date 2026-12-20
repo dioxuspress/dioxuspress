@@ -45,7 +45,7 @@ pub fn mount(router: Router) -> Router {
         let (code, resp) = module_course::server::handle_wechat_notify(map, body_str).await;
         let status = axum::http::StatusCode::from_u16(code)
           .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
-        (status, resp)
+        (status, [(axum::http::header::CONTENT_TYPE, "application/json")], resp)
       }),
     )
     // 阶段 I：Stripe webhook（JSON）。验签同样需要原始 body。
@@ -63,4 +63,35 @@ pub fn mount(router: Router) -> Router {
           .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
       }),
     )
+}
+
+#[cfg(all(test, feature = "payments"))]
+mod tests {
+  use super::mount;
+  use axum::body::Body;
+  use axum::http::{header, Request, StatusCode};
+  use axum::Router;
+  use tower::ServiceExt;
+
+  #[tokio::test]
+  async fn wechat_notify_route_returns_explicit_json_content_type() {
+    let app = mount(Router::new());
+    let req = Request::post("/api/pay/wechat/notify")
+      .header(header::CONTENT_TYPE, "application/json")
+      .header("wechatpay-serial", "PUB_KEY_ID_TEST")
+      .header("request-id", "req-test-001")
+      .body(Body::from("{}"))
+      .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let ct = resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
+    assert!(ct.starts_with("application/json"), "expected json content-type, got {ct:?}");
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+    let body = std::str::from_utf8(&bytes).unwrap();
+    assert!(
+      body.starts_with(r#"{"code":"FAIL","message":""#) && body.ends_with(r#""}"#),
+      "unexpected json body: {body}"
+    );
+    assert!(body.len() > r#"{"code":"FAIL","message":""}"#.len());
+  }
 }

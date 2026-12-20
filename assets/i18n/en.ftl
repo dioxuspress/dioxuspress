@@ -310,6 +310,7 @@ pay.close = Close
 pay.bad_credential = Unsupported payment response
 pay.not_yet = Payment not received yet. Refresh after you finish paying.
 pay.scan = Scan to pay
+pay.scan_wechat_hint = Scan directly with WeChat's camera scanner (long-press and album scan are unsupported). Unlocks automatically after payment.
 pay.i_paid = I've paid, refresh
 pay.success = Payment received, unlocking…
 pay.choose = Choose a payment method. Amount:
