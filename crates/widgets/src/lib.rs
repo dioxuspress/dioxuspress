@@ -56,7 +56,10 @@ pub use mdx::{
   heading_outline, normalize_date, parse_mdx, split_frontmatter, Markdown, MarkdownProps,
   PostMetadata, TocEntry,
 };
-pub use reading::{NavTree, ReadingLayout};
+pub use reading::{
+  use_reading_workspace, NavTree, ReadingLayout, ReadingNavToggle, ReadingWorkspaceControl,
+  SidebarPref,
+};
 pub use registry::{
   clear_for_tests, list_registered, register, registered_count, ComponentRegistry, MdxComponent,
 };

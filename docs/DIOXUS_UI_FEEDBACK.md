@@ -238,3 +238,10 @@
 - Reproduction — In dioxus-ui run `dx serve --web --package dioxus-ui-web-demo --bin preview --hot-patch` with dx 0.7.12. The generated module imports `JsChannel` for an instance check, but the inline script exports only the factory. Chrome rejects the import before the preview mounts.
 - Scope — Reproduced on the experimental fat binary. The ordinary component site and hydration checks pass without hot patching.
 - Resolution — Track the constructor export and template fix in [dioxus-ui #32](https://github.com/dioxuspress/dioxus-ui/pull/32). No downstream workaround.
+
+### FB-23 `Tree` / `TreeItem` missing `min-w-0` clips long sidebar labels without ellipsis
+
+- Component and version — `dioxus-shadcn` 0.8.0 / 0.9.0 and matching `dxui` template, `tree.rs`.
+- Reproduction — Render `<Tree>` inside a fixed-width sidebar (`w-64`) with `<TreeItem>` containing `<span class="truncate">` or `<span class="line-clamp-2">` on long Chinese/English lesson titles. Because `TREE_BASE_CLASS` (`grid`) and `TREE_GROUP_BASE_CLASS` (`grid`) omit `min-w-0` on the grid containers, `li[role="treeitem"]`, and `[data-dxui-tree-row]`, CSS Grid defaults to `min-width: auto` and stretches beyond `w-64`, hard-clipping text at the sidebar edge instead of truncating cleanly.
+- Downstream workaround — Scoped `min-width: 0` rule under `.reading-sidebar` in `assets/css/main.css` (`// dioxus-ui FB-23`) until `dioxus-shadcn` is upgraded.
+- Resolution — Fixed upstream in `dioxus-ui` branch `fix/tree-min-width-truncation` (crate + CLI template + unit test).

@@ -7,8 +7,8 @@ use crate::server::{
 use dioxus::prelude::*;
 use dioxus_shadcn::{
   button_class, card_class, Badge, BadgeSize, BadgeStyle, BadgeVariant, Button, ButtonSize,
-  ButtonVariant, Collapsible, CollapsibleContent, CollapsibleTrigger, Progress, Spinner,
-  SpinnerSize, Tabs, TabsContent, TabsList, TabsTrigger, TabsVariant, TreeItem, UiDensity,
+  ButtonVariant, Collapsible, CollapsibleContent, CollapsibleTrigger, Dialog, DialogClose,
+  DialogContent, DialogOverlay, DialogTitle, Progress, Spinner, SpinnerSize, TreeItem, UiDensity,
 };
 use widgets::Markdown;
 
@@ -475,7 +475,7 @@ fn LessonRow(
 
 /// 课节页：左侧课程大纲 + 正文，两个并列的 SuspenseBoundary（T1，同文档页 S5）：
 /// 换节只重取正文，大纲留在原处。课程结构与课节内容都由 use_server_future 服务端预取。
-/// 手机上大纲收进抽屉（`ReadingLayout`，T3）。
+/// 手机上大纲收进抽屉，桌面端随视口宽度自动折叠并支持手动开关（`ReadingLayout`）。
 #[component]
 pub fn LessonPage(slug: String, chapter: String, lesson: String) -> Element {
   let lang = current_lang();
@@ -485,15 +485,12 @@ pub fn LessonPage(slug: String, chapter: String, lesson: String) -> Element {
           widgets::ReadingLayout {
               path: active.clone(),
               nav_label: t(lang, "course.outline"),
+              custom_nav_trigger: true,
               nav: rsx! {
                   SuspenseBoundary { fallback: |_| VNode::empty(),
                       CourseOutline { slug: slug.clone(), chapter: chapter.clone(), active: active.clone() }
                   }
               },
-              Link { to: format!("/course/{slug}"),
-                  class: "inline-flex items-center gap-1 text-sm text-primary hover:underline mb-6",
-                  "← {t(lang, \"course.back_outline\")}"
-              }
               SuspenseBoundary {
                   fallback: |_| rsx! {
                       div { class: "flex items-center justify-center py-20",
@@ -526,9 +523,9 @@ fn CourseOutline(slug: String, chapter: String, active: String) -> Element {
   };
   let paid = course.is_paid();
   rsx! {
-      nav { "aria-label": "{course.title}",
+      nav { "aria-label": "{course.title}", class: "min-w-0",
           Link { to: format!("/course/{}", course.slug),
-              class: "block px-2 mb-4 text-sm font-semibold text-slate-900 dark:text-white hover:text-primary",
+              class: "block px-2 mb-4 text-sm font-semibold leading-snug text-slate-900 dark:text-white hover:text-primary break-words",
               "{course.title}"
           }
           widgets::NavTree {
@@ -538,18 +535,19 @@ fn CourseOutline(slug: String, chapter: String, active: String) -> Element {
               for ch in course.chapters.iter() {
                   TreeItem {
                       value: format!("chapter:{}", ch.slug),
-                      class: "text-xs font-semibold text-slate-500 dark:text-slate-400",
+                      class: "min-w-0 items-start text-xs font-semibold text-slate-500 dark:text-slate-400",
                       group: rsx! {
                           for l in ch.lessons.iter() {
                               TreeItem {
                                   value: format!("/course/{}/{}/{}", course.slug, ch.slug, l.slug),
-                                  class: "[[aria-selected=true]>&]:text-primary",
+                                  class: "min-w-0 items-start [[aria-selected=true]>&]:text-primary",
                                   Link { to: format!("/course/{}/{}/{}", course.slug, ch.slug, l.slug),
-                                      class: "flex flex-1 min-w-0 items-center gap-2 text-sm",
-                                      span { class: "shrink-0",
+                                      class: "flex flex-1 min-w-0 items-start gap-2 text-sm py-0.5",
+                                      title: "{l.title}",
+                                      span { class: "shrink-0 leading-snug",
                                           if lesson_completed(&progress, &ch.slug, &l.slug) { "✅" } else { "{l.kind.icon()}" }
                                       }
-                                      span { class: "truncate", "{l.title}" }
+                                      span { class: "flex-1 min-w-0 line-clamp-2 leading-snug break-words", "{l.title}" }
                                       if paid && !l.preview {
                                           span { class: "ml-auto shrink-0 text-xs text-slate-400", "🔒" }
                                       }
@@ -557,7 +555,11 @@ fn CourseOutline(slug: String, chapter: String, active: String) -> Element {
                               }
                           }
                       },
-                      span { class: "truncate", "{ch.title}" }
+                      span {
+                          class: "flex-1 min-w-0 line-clamp-2 leading-snug break-words",
+                          title: "{ch.title}",
+                          "{ch.title}"
+                      }
                   }
               }
           }
@@ -567,6 +569,7 @@ fn CourseOutline(slug: String, chapter: String, active: String) -> Element {
 
 #[component]
 fn LessonLoaded(slug: String, chapter: String, lesson: String) -> Element {
+  let lang = current_lang();
   let blog_id = format!("course:{}/{}/{}", slug, chapter, lesson);
   // 课节内容：use_server_future 服务端预取，随（slug, chapter, lesson）变化重取。
   let lesson_res = use_server_future(use_reactive!(|slug, chapter, lesson| async move {
@@ -591,7 +594,14 @@ fn LessonLoaded(slug: String, chapter: String, lesson: String) -> Element {
         LessonNeighbors { course_slug: slug.clone(), prev: l.prev, next: l.next }
     },
     _ => rsx! {
-        widgets::NotFound { message: t(current_lang(), "course.lesson_not_found") }
+        div { class: "mb-6 flex flex-wrap items-center gap-3",
+            widgets::ReadingNavToggle { label: t(lang, "course.outline") }
+            Link { to: format!("/course/{slug}"),
+                class: "inline-flex items-center gap-1 text-sm text-primary hover:underline",
+                "← {t(lang, \"course.back_outline\")}"
+            }
+        }
+        widgets::NotFound { message: t(lang, "course.lesson_not_found") }
     },
   }
 }
@@ -631,7 +641,16 @@ fn LessonNeighbors(
   }
 }
 
-/// Lesson 主体：根据 kind 选择主区布局，右侧栏统一放代码 / 下载。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompanionTab {
+  Code,
+  Toc,
+}
+
+/// Lesson 主体：
+/// - 顶部收敛统一操作栏（大纲开关、返回、内联标注开关、配套源码显隐切换）；
+/// - 含 `code/` 课节启用宽屏双栏工作台（正文与右侧源码面板顶边齐平，右栏顶部分段切换「配套源码 / 本页目录」）；
+/// - 纯图文课节与 `/docs` 保持一致的居中阅读列 + 右侧纤细目录。
 #[component]
 fn LessonContent(
   lesson: Lesson,
@@ -640,82 +659,241 @@ fn LessonContent(
   chapter_slug: String,
   lesson_slug: String,
 ) -> Element {
-  let has_resources = !lesson.code.is_empty() || !lesson.downloads.is_empty();
+  let lang = current_lang();
+  let has_side_code = !lesson.code.is_empty() && lesson.kind != LessonKind::Code;
+  let has_downloads = !lesson.downloads.is_empty();
   let toc = lesson.doc.as_ref().map(|d| widgets::heading_outline(&d.markdown)).unwrap_or_default();
   let has_toc = toc.len() >= widgets::toc::MIN_ENTRIES;
-  // 右栏：有代码 / 下载时 lg 起就有（目录在 xl 起显示在它上面）；只有目录时 xl 起才有。
-  let (grid_class, main_class, aside_class) = if has_resources {
-    ("grid-cols-1 lg:grid-cols-3", "lg:col-span-2", "space-y-6 lg:sticky lg:top-20 self-start")
-  } else if has_toc {
-    (
-      "grid-cols-1 xl:grid-cols-4",
-      "xl:col-span-3",
-      "hidden xl:block xl:sticky xl:top-20 self-start",
-    )
-  } else {
-    ("grid-cols-1", "", "")
-  };
   let resource_path = format!("{}/{}/{}", course_slug, chapter_slug, lesson_slug);
+
+  let mut code_open = use_signal(|| true);
+  let mut right_tab = use_signal(|| CompanionTab::Code);
+
+  // 换节时恢复默认激活「配套源码」页签并开启宽屏代码栏。
+  {
+    let rp = resource_path.clone();
+    use_effect(use_reactive!(|rp| {
+      let _ = rp;
+      right_tab.set(CompanionTab::Code);
+      code_open.set(true);
+    }));
+  }
+
+  let show_side_code = has_side_code && !lesson.locked && code_open();
+
+  // 同步宽屏状态给外层 ReadingLayout（驱动 1536px vs 1024px 侧栏自动折叠断点）。
+  {
+    let workspace = widgets::use_reading_workspace();
+    use_effect(use_reactive!(|show_side_code| {
+      if let Some(mut ctrl) = workspace {
+        ctrl.set_wide_mode(show_side_code);
+      }
+    }));
+  }
+
+  // 统一顶部操作栏
+  let top_bar = rsx! {
+      div { class: "mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 dark:border-slate-800/80 pb-3",
+          div { class: "flex flex-wrap items-center gap-3 min-w-0",
+              widgets::ReadingNavToggle { label: t(lang, "course.outline") }
+              Link { to: format!("/course/{course_slug}"),
+                  class: "inline-flex items-center gap-1 text-sm text-primary hover:underline",
+                  "← {t(lang, \"course.back_outline\")}"
+              }
+          }
+          if !lesson.locked {
+              div { class: "flex flex-wrap items-center gap-2",
+                  AnnotationLayer {
+                      resource_kind: "course".to_string(),
+                      resource_path: resource_path.clone(),
+                      inline: true,
+                  }
+                  if has_side_code {
+                      button {
+                          r#type: "button",
+                          class: if code_open() {
+                              "inline-flex items-center gap-1.5 h-8 rounded-lg border border-primary/40 bg-primary/10 px-2.5 text-xs font-semibold text-primary hover:bg-primary/15 transition-colors cursor-pointer"
+                          } else {
+                              "inline-flex items-center gap-1.5 h-8 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-primary/60 hover:text-primary transition-colors cursor-pointer"
+                          },
+                          "aria-pressed": code_open().to_string(),
+                          onclick: move |_| {
+                              let next = !code_open();
+                              code_open.set(next);
+                              if next {
+                                  right_tab.set(CompanionTab::Code);
+                              }
+                          },
+                          svg {
+                              class: "w-3.5 h-3.5 shrink-0",
+                              fill: "none",
+                              stroke: "currentColor",
+                              view_box: "0 0 24 24",
+                              "aria-hidden": "true",
+                              path { stroke_linecap: "round", stroke_linejoin: "round", stroke_width: "2", d: "M16 18l6-6-6-6M8 6l-6 6 6 6" }
+                          }
+                          if code_open() {
+                              "{t(lang, \"course.code_hide\")} ({lesson.code.len()})"
+                          } else {
+                              "{t(lang, \"course.code_show\")} ({lesson.code.len()})"
+                          }
+                      }
+                  }
+              }
+          }
+      }
+  };
+
   // M4c：锁定课节只渲染头部 + Paywall，不渲染正文/资源/标注。
   if lesson.locked {
     return rsx! {
-        div { class: "flex items-center gap-3 mb-3",
-            span { class: "text-xl", "🔒" }
-            span { class: "text-[11px] font-semibold uppercase tracking-widest text-slate-400 dark:text-slate-500",
-                "{lesson.kind.as_str()}"
+        div { "data-reading-wide": "false",
+            {top_bar}
+            div { class: "max-w-3xl mx-auto",
+                div { class: "flex items-center gap-2 mb-3 text-xs font-semibold text-slate-500 dark:text-slate-400",
+                    span { class: "text-base", "🔒" }
+                    span { "{t(lang, \"pay.paywall.title\")}" }
+                }
+                h1 { class: "text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-tight mb-6",
+                    "{lesson.title}"
+                }
+                LessonPaywall { course_slug: course_slug.clone(), pricing: lesson.pricing.clone() }
             }
         }
-        h1 { class: "text-3xl md:text-4xl font-extrabold text-slate-900 dark:text-white mb-6",
-            "{lesson.title}"
-        }
-        LessonPaywall { course_slug: course_slug.clone(), pricing: lesson.pricing.clone() }
     };
   }
-  rsx! {
-      // 顶部头
-      div { class: "flex items-center gap-3 mb-3",
-          span { class: "text-xl", "{lesson.kind.icon()}" }
-          span { class: "text-[11px] font-semibold uppercase tracking-widest text-slate-400 dark:text-slate-500",
-              "{lesson.kind.as_str()}"
-          }
-          if let Some(audio) = lesson.audio.as_ref() {
-              if let Some(d) = audio.duration.as_ref() {
-                  span { class: "text-xs text-slate-400", "· {d}" }
+
+  let show_media_meta = lesson.kind != LessonKind::Doc
+    || lesson.audio.as_ref().and_then(|a| a.duration.as_ref()).is_some();
+
+  let lesson_header = rsx! {
+      if show_media_meta {
+          div { class: "flex flex-wrap items-center gap-2 mb-3 text-xs font-medium text-slate-500 dark:text-slate-400",
+              if lesson.kind != LessonKind::Doc {
+                  span { class: "inline-flex items-center gap-1 rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-slate-700 dark:text-slate-200",
+                      span { "{lesson.kind.icon()}" }
+                      span { class: "uppercase tracking-wider text-[11px]", "{lesson.kind.as_str()}" }
+                  }
+              }
+              if let Some(audio) = lesson.audio.as_ref() {
+                  if let Some(d) = audio.duration.as_ref() {
+                      span { "🎧 {d}" }
+                  }
               }
           }
       }
-      h1 { class: "text-3xl md:text-4xl font-extrabold text-slate-900 dark:text-white mb-6",
+      h1 { class: "text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-tight mb-6",
           "{lesson.title}"
       }
-
-      // 布局容器（主区 + 右侧栏）
-      div { class: "grid gap-8 {grid_class}",
-          div { class: "min-w-0 {main_class}",
-              {render_main_area(&lesson, &blog_id)}
-              CompleteLessonButton {
-                  course_slug: course_slug.clone(),
-                  chapter_slug: chapter_slug.clone(),
-                  lesson_slug: lesson_slug.clone(),
+      if show_side_code {
+          div { class: "lg:hidden mb-6",
+              a {
+                  href: "#lesson-code",
+                  class: "inline-flex items-center gap-2 rounded-xl border border-primary/30 bg-primary/8 px-3.5 py-2 text-xs font-semibold text-primary hover:bg-primary/15 transition-colors",
+                  span { "💻" }
+                  span { "{t(lang, \"course.code_jump\")} ({lesson.code.len()})" }
+                  span { "↓" }
               }
           }
-          if has_resources || has_toc {
-              aside { class: aside_class,
-                  if has_toc {
-                      div { class: "hidden xl:block",
-                          widgets::OnThisPage { entries: toc, title: t(current_lang(), "toc.title") }
+      }
+  };
+
+  if show_side_code {
+    let active_tab = if has_toc { right_tab() } else { CompanionTab::Code };
+    return rsx! {
+        div { "data-reading-wide": "true",
+            {top_bar}
+            div { class: "grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(24rem,44%)] xl:grid-cols-[minmax(0,1fr)_minmax(28rem,46%)] gap-8 items-start",
+                article { class: "min-w-0",
+                    {lesson_header}
+                    {render_main_area(&lesson, &blog_id)}
+                    CompleteLessonButton {
+                        course_slug: course_slug.clone(),
+                        chapter_slug: chapter_slug.clone(),
+                        lesson_slug: lesson_slug.clone(),
+                    }
+                }
+                aside {
+                    id: "lesson-code",
+                    class: "min-w-0 space-y-4 lg:sticky lg:top-16 lg:max-h-[calc(100vh-5rem)] lg:flex lg:flex-col scroll-mt-20",
+                    if has_toc {
+                        div {
+                            class: "inline-flex w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100/90 dark:bg-slate-900/90 p-1 gap-1 shrink-0",
+                            role: "tablist",
+                            "aria-label": "{t(lang, \"course.code_tab\")}",
+                            button {
+                                r#type: "button",
+                                role: "tab",
+                                "aria-selected": (active_tab == CompanionTab::Code).to_string(),
+                                class: if active_tab == CompanionTab::Code {
+                                    "flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-900 dark:text-white shadow-xs transition-colors cursor-pointer"
+                                } else {
+                                    "flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+                                },
+                                onclick: move |_| right_tab.set(CompanionTab::Code),
+                                span { "{t(lang, \"course.code_tab\")}" }
+                                span { class: "rounded-full bg-primary/15 px-1.5 py-0.2 text-[10px] font-mono text-primary",
+                                    "{lesson.code.len()}"
+                                }
+                            }
+                            button {
+                                r#type: "button",
+                                role: "tab",
+                                "aria-selected": (active_tab == CompanionTab::Toc).to_string(),
+                                class: if active_tab == CompanionTab::Toc {
+                                    "flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-900 dark:text-white shadow-xs transition-colors cursor-pointer"
+                                } else {
+                                    "flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+                                },
+                                onclick: move |_| right_tab.set(CompanionTab::Toc),
+                                "{t(lang, \"toc.title\")}"
+                            }
+                        }
+                    }
+                    if active_tab == CompanionTab::Code {
+                        CodeTabs { files: lesson.code.clone(), companion: true }
+                    } else {
+                        div { class: "rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-4 overflow-y-auto max-h-[calc(100vh-9.5rem)]",
+                            widgets::OnThisPage { entries: toc, title: t(lang, "toc.title") }
+                        }
+                    }
+                    if has_downloads {
+                        DownloadList { items: lesson.downloads.clone() }
+                    }
+                }
+            }
+        }
+    };
+  }
+
+  // 纯图文课节 / 用户已收起源码栏 / Code 专项课节：与 `/docs` 统一居中阅读列 + 纤细右栏
+  rsx! {
+      div { "data-reading-wide": "false",
+          {top_bar}
+          div { class: "flex justify-center gap-10",
+              article { class: "min-w-0 flex-1 max-w-3xl",
+                  {lesson_header}
+                  {render_main_area(&lesson, &blog_id)}
+                  CompleteLessonButton {
+                      course_slug: course_slug.clone(),
+                      chapter_slug: chapter_slug.clone(),
+                      lesson_slug: lesson_slug.clone(),
+                  }
+              }
+              if has_toc || has_downloads {
+                  aside { class: "hidden xl:block w-56 shrink-0",
+                      div { class: "sticky top-20 max-h-[calc(100vh-6rem)] overflow-y-auto space-y-6",
+                          if has_toc {
+                              widgets::OnThisPage { entries: toc, title: t(lang, "toc.title") }
+                          }
+                          if has_downloads {
+                              DownloadList { items: lesson.downloads.clone() }
+                          }
                       }
-                  }
-                  if !lesson.code.is_empty() {
-                      CodeTabs { files: lesson.code.clone() }
-                  }
-                  if !lesson.downloads.is_empty() {
-                      DownloadList { items: lesson.downloads.clone() }
                   }
               }
           }
       }
-      // 标注层（资源范围 = 当前 lesson 叶子页）
-      AnnotationLayer { resource_kind: "course".to_string(), resource_path: resource_path }
   }
 }
 
@@ -833,7 +1011,11 @@ fn CompleteLessonButton(course_slug: String, chapter_slug: String, lesson_slug: 
 // ============================================================
 
 #[component]
-pub fn AnnotationLayer(resource_kind: String, resource_path: String) -> Element {
+pub fn AnnotationLayer(
+  resource_kind: String,
+  resource_path: String,
+  #[props(default = false)] inline: bool,
+) -> Element {
   let cfg_res = use_resource(|| async move { get_annotations_config().await.unwrap_or_default() });
   let cfg = cfg_res.read().as_ref().cloned().unwrap_or(AnnotationsConfig {
     course: false,
@@ -862,13 +1044,15 @@ pub fn AnnotationLayer(resource_kind: String, resource_path: String) -> Element 
     });
   }));
 
-  rsx! { AnnotationToggle {} }
+  rsx! { AnnotationToggle { inline } }
 }
 
-/// 浮动眼睛按钮：切换 body.no-anno 类以隐藏/显示标注样式（仅视图层，数据不动）。
+/// 标注显隐按钮：切换 `body.no-anno` 类以隐藏/显示标注样式（仅视图层，数据不动）。
+/// 课节页使用 `inline: true` 融入顶部操作栏；文档与博客页沿用浮动图标按钮。
 /// 状态本地管理，选择记在 `localStorage['rie-anno-visible']`。
 #[component]
-fn AnnotationToggle() -> Element {
+fn AnnotationToggle(#[props(default = false)] inline: bool) -> Element {
+  let lang = current_lang();
   // 初始从 localStorage 同步一下状态，后续完全本地主导
   let mut visible = use_signal(|| true);
   use_effect(move || {
@@ -877,32 +1061,65 @@ fn AnnotationToggle() -> Element {
     visible.set(v);
   });
 
-  // 固定在 navbar 正下方右侧，与页面标题几乎同水平，更易被发现。
-  // 颜色走主题变量（bg-background / text-foreground），暗色下不再是白底。
-  let label = if visible() { "隐藏标注" } else { "显示标注" };
+  let label = if visible() { t(lang, "course.anno_hide") } else { t(lang, "course.anno_show") };
   let icon_tone = if visible() { "text-foreground" } else { "text-muted-foreground" };
+  let on_toggle = move |_| {
+    let next = !visible();
+    visible.set(next);
+    // 防御性：同时走 CSS 类（未来新创建的 span）+ 逐个 inline style。
+    // 原因：!important 的 CSS 规则在某些热重载 / 幂等拦截场景下可能
+    // 未被重新注入的样式表覆盖，直接写 inline style 最保险。
+    widgets::browser::storage_set("rie-anno-visible", if next { "1" } else { "0" });
+    widgets::browser::set_class(false, "no-anno", !next);
+    widgets::browser::set_inline_styles(
+      "span.rie-anno",
+      &[("background", "transparent"), ("text-decoration", "none"), ("outline", "none")],
+      !next,
+    );
+  };
+
+  if inline {
+    return rsx! {
+        button {
+            r#type: "button",
+            class: if visible() {
+                "inline-flex items-center gap-1.5 h-8 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-primary/60 hover:text-primary transition-colors cursor-pointer"
+            } else {
+                "inline-flex items-center gap-1.5 h-8 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 px-2.5 text-xs font-medium text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 transition-colors cursor-pointer"
+            },
+            title: "{label}",
+            "aria-label": "{label}",
+            "aria-pressed": visible().to_string(),
+            onclick: on_toggle,
+            svg {
+                class: "w-3.5 h-3.5 shrink-0",
+                view_box: "0 0 24 24",
+                fill: "none",
+                stroke: "currentColor",
+                stroke_width: "2",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+                "aria-hidden": "true",
+                path { d: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" }
+                circle { cx: "12", cy: "12", r: "3" }
+                if !visible() {
+                    path { d: "M3 3l18 18" }
+                }
+            }
+            span { class: "max-sm:hidden", "{t(lang, \"course.anno_label\")}" }
+        }
+    };
+  }
+
   rsx! {
       Button {
           r#type: "button",
           variant: ButtonVariant::Outline,
           size: ButtonSize::Icon,
           class: "fixed top-20 right-6 z-[9999] rounded-full shadow-lg {icon_tone}",
-          title: label,
-          "aria-label": label,
-          onclick: move |_| {
-              let next = !visible();
-              visible.set(next);
-              // 防御性：同时走 CSS 类（未来新创建的 span）+ 逐个 inline style。
-              // 原因：!important 的 CSS 规则在某些热重载 / 幂等拦截场景下可能
-              // 未被重新注入的样式表覆盖，直接写 inline style 最保险。
-              widgets::browser::storage_set("rie-anno-visible", if next { "1" } else { "0" });
-              widgets::browser::set_class(false, "no-anno", !next);
-              widgets::browser::set_inline_styles(
-                  "span.rie-anno",
-                  &[("background", "transparent"), ("text-decoration", "none"), ("outline", "none")],
-                  !next,
-              );
-          },
+          title: "{label}",
+          "aria-label": "{label}",
+          onclick: on_toggle,
           // 单一 SVG 眼睛图标，隐藏状态多一道斜线
           svg {
               width: "20",
@@ -1106,43 +1323,88 @@ fn AudioCard(audio: MediaRef, title: String) -> Element {
 }
 
 // ============================================================
-// Code Tabs (sidebar / large variants)
+// Code Tabs (unified dark IDE workbench + fullscreen dialog)
 // ============================================================
 
+fn code_file_dot_class(lang: &str) -> &'static str {
+  match lang.to_ascii_lowercase().as_str() {
+    "rust" | "rs" => "bg-orange-400",
+    "toml" => "bg-amber-400",
+    "python" | "py" => "bg-sky-400",
+    "json" => "bg-emerald-400",
+    "bash" | "sh" | "shell" | "zsh" => "bg-violet-400",
+    "yaml" | "yml" => "bg-rose-400",
+    "typescript" | "ts" | "javascript" | "js" => "bg-yellow-300",
+    "sql" => "bg-cyan-400",
+    _ => "bg-slate-400",
+  }
+}
+
+fn code_line_count(content: &str) -> usize {
+  if content.is_empty() {
+    0
+  } else {
+    content.lines().count()
+  }
+}
+
 #[component]
-fn CodeTabs(files: Vec<CodeFile>, #[props(default = false)] large: bool) -> Element {
+fn CodeTabs(
+  files: Vec<CodeFile>,
+  #[props(default = false)] large: bool,
+  #[props(default = false)] companion: bool,
+) -> Element {
+  let lang = current_lang();
   let mut active = use_signal(|| 0usize);
+  let mut fullscreen = use_signal(|| false);
   let active_idx = active().min(files.len().saturating_sub(1));
   let active_file = files.get(active_idx).cloned();
-  let panel_class = if large {
-    "rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
-  } else {
-    "rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
-  };
 
-  // 加载后调用 PrismJS
+  // 页签切换、课程 SPA 导航或打开全屏弹窗后触发 PrismJS 语法着色。
+  let active_key = active_file.as_ref().map(|f| f.raw_url.clone()).unwrap_or_default();
   use_effect(move || {
-    let _ = active(); // 让下面的 effect 随 tab 切换也重跑
+    let _ = (active(), fullscreen(), active_key.clone());
     widgets::browser::call_global("Prism", "highlightAll", None);
   });
 
-  // 页签值用下标：同一课节里文件名可能重复。
   rsx! {
-      Tabs {
-          variant: TabsVariant::Underline,
-          class: "{panel_class}",
-          value: active_idx.to_string(),
-          on_value_change: move |v: String| active.set(v.parse().unwrap_or(0)),
-          TabsList { class: "w-full gap-2 overflow-x-auto px-3",
-              for (i, f) in files.iter().enumerate() {
-                  TabsTrigger { key: "{i}", value: i.to_string(), class: "px-2 py-2 text-xs", "{f.name}" }
+      CodeWorkbenchFrame {
+          files: files.clone(),
+          active_idx,
+          on_select: move |idx| active.set(idx),
+          on_fullscreen: Some(EventHandler::new(move |_| fullscreen.set(true))),
+          large,
+          companion,
+          in_modal: false,
+      }
+      Dialog { open: fullscreen(), on_open_change: move |v| fullscreen.set(v),
+          DialogOverlay { class: "z-[70] bg-black/70 backdrop-blur-xs" }
+          DialogContent {
+              class: "z-[70] w-[94vw] max-w-6xl p-0 gap-0 rounded-2xl border border-slate-800 bg-[#141618] text-slate-100 overflow-hidden shadow-2xl",
+              style: "color-scheme: dark;",
+              div { class: "flex items-center justify-between px-4 py-3 border-b border-slate-800 bg-[#111315]",
+                  DialogTitle { class: "text-sm font-semibold text-slate-100 flex items-center gap-2",
+                      span { "💻" }
+                      span { "{t(lang, \"course.code_tab\")}" }
+                      if let Some(ref f) = active_file {
+                          span { class: "text-xs font-mono font-normal text-slate-400", "· {f.name}" }
+                      }
+                  }
+                  DialogClose { class: "static text-lg leading-none text-slate-400 hover:text-white px-2 py-1 rounded-md hover:bg-slate-800",
+                      span { "aria-hidden": "true", "×" }
+                      span { class: "sr-only", "{t(lang, \"pay.close\")}" }
+                  }
               }
-          }
-          if let Some(file) = active_file {
-              TabsContent { value: active_idx.to_string(), class: "mt-0",
-                  // 按文件重挂：Prism 已把 <code> 的文本节点换成高亮 span，
-                  // 原地更新会写到已不存在的节点上。
-                  CodePanel { key: "{active_idx}", file: file, large: large }
+              if fullscreen() {
+                  CodeWorkbenchFrame {
+                      files: files.clone(),
+                      active_idx,
+                      on_select: move |idx| active.set(idx),
+                      on_fullscreen: None,
+                      large: true,
+                      companion: false,
+                      in_modal: true,
+                  }
               }
           }
       }
@@ -1150,33 +1412,174 @@ fn CodeTabs(files: Vec<CodeFile>, #[props(default = false)] large: bool) -> Elem
 }
 
 #[component]
-fn CodePanel(file: CodeFile, large: bool) -> Element {
-  let CodeFile { name, lang, content, raw_url } = file;
-  let max_h_class = if large { "max-h-[70vh]" } else { "max-h-[60vh]" };
-  let copy_payload = content.clone();
+fn CodeWorkbenchFrame(
+  files: Vec<CodeFile>,
+  active_idx: usize,
+  on_select: EventHandler<usize>,
+  on_fullscreen: Option<EventHandler<()>>,
+  large: bool,
+  companion: bool,
+  in_modal: bool,
+) -> Element {
+  let lang = current_lang();
+  let active_file = files.get(active_idx).cloned();
+  let frame_class = if in_modal {
+    "flex flex-col bg-[#1d1f21] text-slate-200 overflow-hidden"
+  } else if large {
+    "flex flex-col rounded-2xl border border-slate-800/90 bg-[#1d1f21] text-slate-200 shadow-lg overflow-hidden"
+  } else {
+    "flex flex-col rounded-2xl border border-slate-800/90 bg-[#1d1f21] text-slate-200 shadow-md overflow-hidden min-h-0"
+  };
+
   rsx! {
-      div { class: "relative",
-          // 顶部工具条
-          div { class: "flex items-center justify-end gap-2 px-3 py-1.5 text-[11px] text-slate-400 bg-slate-900",
-              button {
-                  class: "px-2 py-0.5 rounded hover:bg-slate-700 transition-colors",
-                  onclick: move |_| {
-                      let text = copy_payload.clone();
-                      spawn(async move {
-                          widgets::browser::copy_text(&text).await;
-                      });
-                  },
-                  "复制"
+      div { class: "{frame_class}", style: "color-scheme: dark;",
+          // 顶部深色文件页签栏 + 5 个以上文件时提供右侧快速下拉切换
+          div { class: "flex items-center gap-1 border-b border-slate-800/90 bg-[#141618] px-2",
+              div {
+                  class: "flex-1 min-w-0 flex items-center gap-0.5 overflow-x-auto",
+                  role: "tablist",
+                  "aria-label": "{t(lang, \"course.code_tab\")}",
+                  for (i, f) in files.iter().enumerate() {
+                      {
+                          let selected = i == active_idx;
+                          let dot = code_file_dot_class(&f.lang);
+                          let tab_cls = if selected {
+                              "inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap border-b-2 border-primary bg-[#1d1f21] px-3 py-2 text-xs font-mono font-medium text-white transition-colors cursor-pointer"
+                          } else {
+                              "inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap border-b-2 border-transparent px-3 py-2 text-xs font-mono text-slate-400 hover:text-slate-200 hover:bg-white/5 transition-colors cursor-pointer"
+                          };
+                          rsx! {
+                              button {
+                                  key: "{i}-{f.name}",
+                                  r#type: "button",
+                                  role: "tab",
+                                  "aria-selected": selected.to_string(),
+                                  class: "{tab_cls}",
+                                  onclick: move |_| on_select.call(i),
+                                  span { class: "w-1.5 h-1.5 rounded-full shrink-0 {dot}", "aria-hidden": "true" }
+                                  span { "{f.name}" }
+                              }
+                          }
+                      }
+                  }
               }
-              a {
-                  href: "{raw_url}",
-                  download: "{name}",
-                  class: "px-2 py-0.5 rounded hover:bg-slate-700 transition-colors",
-                  "下载"
+              if files.len() >= 5 {
+                  select {
+                      class: "shrink-0 my-1 rounded-md border border-slate-700 bg-[#1d1f21] px-2 py-1 text-[11px] font-mono text-slate-200 focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer",
+                      "aria-label": "{t(lang, \"course.code_select_file\")}",
+                      value: "{active_idx}",
+                      onchange: move |evt| {
+                          if let Ok(idx) = evt.value().parse::<usize>() {
+                              on_select.call(idx);
+                          }
+                      },
+                      for (i, f) in files.iter().enumerate() {
+                          option { key: "opt-{i}", value: "{i}", "{f.name}" }
+                      }
+                  }
               }
           }
-          pre { class: "overflow-auto bg-slate-900 p-4 {max_h_class}",
-              code { class: "language-{lang} text-sm text-slate-200", "{content}" }
+          if let Some(file) = active_file {
+              // 按索引 + raw_url 重挂：Prism 已将 <code> 替换为高亮 span，跨节同名文件（如 Cargo.toml）也必须重建节点。
+              CodePanel {
+                  key: "{active_idx}-{file.raw_url}",
+                  file,
+                  large,
+                  companion,
+                  in_modal,
+                  on_fullscreen,
+              }
+          }
+      }
+  }
+}
+
+#[component]
+fn CodePanel(
+  file: CodeFile,
+  large: bool,
+  companion: bool,
+  in_modal: bool,
+  on_fullscreen: Option<EventHandler<()>>,
+) -> Element {
+  let lang = current_lang();
+  let CodeFile { name, lang: code_lang, content, raw_url } = file;
+  let line_count = code_line_count(&content);
+  let lang_badge =
+    if code_lang.is_empty() { "TEXT".to_string() } else { code_lang.to_ascii_uppercase() };
+  let max_h_class = if in_modal {
+    "h-[74vh]"
+  } else if companion {
+    "max-h-[calc(100vh-14.5rem)] min-h-[16rem]"
+  } else if large {
+    "max-h-[70vh]"
+  } else {
+    "max-h-[60vh]"
+  };
+  let copy_payload = content.clone();
+  let mut copied = use_signal(|| false);
+
+  rsx! {
+      div { class: "flex flex-col min-h-0",
+          // 统一深色次级操作栏：语言 / 行数 / 复制反馈 / 下载 / 全屏
+          div { class: "flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-[11px] text-slate-400 bg-[#191b1e] border-b border-slate-800/80",
+              div { class: "flex items-center gap-2 font-mono",
+                  span { class: "rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300",
+                      "{lang_badge}"
+                  }
+                  span { "{line_count} {t(lang, \"course.code_lines\")}" }
+              }
+              div { class: "flex items-center gap-1",
+                  button {
+                      r#type: "button",
+                      class: if copied() {
+                          "px-2 py-0.5 rounded text-emerald-400 bg-emerald-500/10 font-medium transition-colors cursor-pointer"
+                      } else {
+                          "px-2 py-0.5 rounded text-slate-300 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer"
+                      },
+                      onclick: move |_| {
+                          let text = copy_payload.clone();
+                          spawn(async move {
+                              if widgets::browser::copy_text(&text).await {
+                                  copied.set(true);
+                                  widgets::browser::sleep_ms(1800).await;
+                                  copied.set(false);
+                              }
+                          });
+                      },
+                      if copied() {
+                          "{t(lang, \"course.code_copied\")}"
+                      } else {
+                          "{t(lang, \"course.code_copy\")}"
+                      }
+                  }
+                  a {
+                      href: "{raw_url}",
+                      download: "{name}",
+                      class: "px-2 py-0.5 rounded text-slate-300 hover:bg-slate-800 hover:text-white transition-colors",
+                      "{t(lang, \"course.code_download\")}"
+                  }
+                  if let Some(on_fs) = on_fullscreen {
+                      button {
+                          r#type: "button",
+                          class: "inline-flex items-center gap-1 px-2 py-0.5 rounded text-slate-300 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer",
+                          title: "{t(lang, \"course.code_fullscreen\")}",
+                          onclick: move |_| on_fs.call(()),
+                          svg {
+                              class: "w-3.5 h-3.5",
+                              fill: "none",
+                              stroke: "currentColor",
+                              view_box: "0 0 24 24",
+                              "aria-hidden": "true",
+                              path { stroke_linecap: "round", stroke_linejoin: "round", stroke_width: "2", d: "M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4" }
+                          }
+                          span { class: "max-sm:hidden", "{t(lang, \"course.code_fullscreen\")}" }
+                      }
+                  }
+              }
+          }
+          pre { class: "m-0! overflow-auto bg-[#1d1f21] px-4 py-3.5 {max_h_class}",
+              code { class: "language-{code_lang} text-[13px] leading-relaxed text-slate-200", "{content}" }
           }
       }
   }
@@ -1504,6 +1907,17 @@ mod course_helpers_tests {
     let groups = group_annotations(list);
     assert_eq!(groups.len(), 2);
     assert_ne!(groups[0].kind, groups[1].kind);
+  }
+
+  #[test]
+  fn test_code_file_dot_and_line_count() {
+    assert_eq!(code_file_dot_class("rust"), "bg-orange-400");
+    assert_eq!(code_file_dot_class("TOML"), "bg-amber-400");
+    assert_eq!(code_file_dot_class("python"), "bg-sky-400");
+    assert_eq!(code_file_dot_class("unknown"), "bg-slate-400");
+    assert_eq!(code_line_count(""), 0);
+    assert_eq!(code_line_count("a\nb\n"), 2);
+    assert_eq!(code_line_count("a\nb"), 2);
   }
 }
 

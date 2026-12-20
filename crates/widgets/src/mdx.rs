@@ -257,11 +257,82 @@ pub fn heading_outline(content: &str) -> Vec<TocEntry> {
           entry.text.push_str(&t);
         }
       }
+      Event::InlineMath(m) => {
+        if let Some(entry) = current.as_mut() {
+          entry.text.push_str(&format_toc_inline_math(&m));
+        }
+      }
       Event::End(TagEnd::Heading(_)) => entries.extend(current.take()),
       _ => {}
     }
   }
   entries
+}
+
+/// 将标题中的行内 LaTeX 公式（如 `\gamma=0.99`、`Q^*`、`\epsilon=0.1, \alpha=0.5`）
+/// 转为可读的纯文本/Unicode，供页内目录展示，避免目录中出现空括号 `(, 2500 局)`。
+fn format_toc_inline_math(raw: &str) -> String {
+  const SYMBOLS: &[(&str, &str)] = &[
+    (r"\varepsilon", "ε"),
+    (r"\rightarrow", "→"),
+    (r"\leftarrow", "←"),
+    (r"\epsilon", "ε"),
+    (r"\varphi", "φ"),
+    (r"\lambda", "λ"),
+    (r"\approx", "≈"),
+    (r"\equiv", "≡"),
+    (r"\gamma", "γ"),
+    (r"\alpha", "α"),
+    (r"\theta", "θ"),
+    (r"\sigma", "σ"),
+    (r"\omega", "ω"),
+    (r"\delta", "δ"),
+    (r"\Delta", "Δ"),
+    (r"\Sigma", "Σ"),
+    (r"\Omega", "Ω"),
+    (r"\times", "×"),
+    (r"\infty", "∞"),
+    (r"\beta", "β"),
+    (r"\cdot", "·"),
+    (r"\leq", "≤"),
+    (r"\geq", "≥"),
+    (r"\neq", "≠"),
+    (r"\tau", "τ"),
+    (r"\phi", "φ"),
+    (r"\rho", "ρ"),
+    (r"\eta", "η"),
+    (r"\mu", "μ"),
+    (r"\pi", "π"),
+    (r"\le", "≤"),
+    (r"\ge", "≥"),
+    (r"\ne", "≠"),
+    (r"\to", "→"),
+    (r"\pm", "±"),
+  ];
+  let mut s = raw.trim().to_string();
+  for wrapper in [r"\text", r"\mathrm", r"\mathbf", r"\mathcal", r"\mathbb", r"\operatorname"] {
+    s = s.replace(wrapper, "");
+  }
+  for &(cmd, sym) in SYMBOLS {
+    s = s.replace(cmd, sym);
+  }
+  let mut out = String::with_capacity(s.len());
+  let mut prev_space = false;
+  for ch in s.chars() {
+    if matches!(ch, '{' | '}') {
+      continue;
+    }
+    if ch.is_whitespace() {
+      if !prev_space {
+        out.push(' ');
+        prev_space = true;
+      }
+    } else {
+      out.push(ch);
+      prev_space = false;
+    }
+  }
+  out.trim().to_string()
 }
 
 /// M1：站点内容的标题 id 与 Docusaurus 一致：显式 `{#id}` 优先，否则按 github-slugger
@@ -2188,5 +2259,23 @@ mod tests {
     assert!(!untrusted.contains("放大检视"), "{untrusted}");
     assert!(!untrusted.contains(r#"role="button""#), "{untrusted}");
     assert!(untrusted.contains(r#"loading="lazy""#), "{untrusted}");
+  }
+
+  #[test]
+  fn heading_outline_preserves_inline_math_as_readable_unicode() {
+    let md = "\
+## 1. 模块导读
+
+## 2. 精确动态规划实测（`FrozenLake4x4` Slippery, $\\gamma=0.99$）
+
+### 2.1 四类表格算法对标真值 $Q^*$（25,000 局）
+
+## 3. `CliffWalking` 实测（$\\epsilon=0.1, \\alpha=0.5$，2500 局）
+";
+    let entries = heading_outline(md);
+    assert_eq!(entries.len(), 4);
+    assert_eq!(entries[1].text, "2. 精确动态规划实测（FrozenLake4x4 Slippery, γ=0.99）");
+    assert_eq!(entries[2].text, "2.1 四类表格算法对标真值 Q^*（25,000 局）");
+    assert_eq!(entries[3].text, "3. CliffWalking 实测（ε=0.1, α=0.5，2500 局）");
   }
 }
