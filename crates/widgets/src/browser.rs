@@ -433,6 +433,64 @@ impl Drop for ScrollListener {
   }
 }
 
+/// 查询当前浏览器视口是否匹配给定的 CSS 媒体查询（服务端与非 wasm 目标返回 `false`）。
+pub fn match_media(query: &str) -> bool {
+  #[cfg(target_arch = "wasm32")]
+  {
+    web_sys::window().and_then(|w| w.match_media(query).ok().flatten()).is_some_and(|m| m.matches())
+  }
+  #[cfg(not(target_arch = "wasm32"))]
+  {
+    let _ = query;
+    false
+  }
+}
+
+/// CSS 媒体查询 `change` 监听，被 drop 时自动移除。
+pub struct MediaQueryListener {
+  #[cfg(target_arch = "wasm32")]
+  mql: Option<web_sys::MediaQueryList>,
+  #[cfg(target_arch = "wasm32")]
+  closure: Closure<dyn FnMut()>,
+}
+
+/// 监听 CSS 媒体查询变更（如浏览器窗口缩放跨过断点时自动折叠或恢复侧栏）。
+pub fn on_media_query_change(
+  query: &str,
+  handler: impl FnMut(bool) + 'static,
+) -> MediaQueryListener {
+  #[cfg(target_arch = "wasm32")]
+  {
+    let mut handler = handler;
+    let mql = web_sys::window().and_then(|w| w.match_media(query).ok().flatten());
+    let mql_cb = mql.clone();
+    let closure = Closure::<dyn FnMut()>::new(move || {
+      if let Some(ref m) = mql_cb {
+        handler(m.matches());
+      }
+    });
+    if let Some(ref m) = mql {
+      let _ = m.add_event_listener_with_callback("change", closure.as_ref().unchecked_ref());
+    }
+    MediaQueryListener { mql, closure }
+  }
+  #[cfg(not(target_arch = "wasm32"))]
+  {
+    let _ = (query, handler);
+    MediaQueryListener {}
+  }
+}
+
+impl Drop for MediaQueryListener {
+  fn drop(&mut self) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(ref m) = self.mql {
+      let _ =
+        m.remove_event_listener_with_callback("change", self.closure.as_ref().unchecked_ref());
+    }
+  }
+}
+
 /// `ids` 里最后一个顶边已滚过视口顶部 `offset` 像素的元素；都没滚过时取第一个。
 pub fn current_heading(ids: &[String], offset: f64) -> Option<String> {
   #[cfg(target_arch = "wasm32")]

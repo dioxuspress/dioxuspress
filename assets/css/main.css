@@ -206,3 +206,49 @@ a {
   text-decoration: none;
 }
 .pt-tag:hover { text-decoration: underline; }
+
+/* ── PrismJS × Tailwind CSS 冲突修复 ──
+   Tailwind 会为 `.table` / `.block` / `.hidden` 等工具类生成非 inline 展示规则，
+   而 PrismJS 语法着色会给 TOML `[package]` 等节点吐出 `.token.table` 等同名类。
+   限定代码块内的 `.token` 恒为 inline，避免 `[package]` 被强行拆成三行。 */
+code[class*="language-"] .token {
+  display: inline;
+}
+
+/* ── 阅读页外壳（docs / course 共用）：零 FOUC 自适应宽屏 + 按视口与手动偏好折叠左侧大纲 ── */
+.reading-shell {
+  max-width: 80rem;
+}
+.reading-shell:has([data-reading-wide="true"]) {
+  max-width: 100rem;
+}
+@media (max-width: 1023.98px) {
+  .reading-shell[data-nav-pref="auto"] .reading-sidebar[data-mobile="false"] {
+    display: none;
+  }
+}
+@media (max-width: 1535.98px) {
+  .reading-shell[data-nav-pref="auto"]:has([data-reading-wide="true"]) .reading-sidebar[data-mobile="false"] {
+    display: none;
+  }
+}
+.reading-shell[data-nav-pref="closed"] .reading-sidebar[data-mobile="false"] {
+  display: none;
+}
+@media (min-width: 768px) and (max-width: 1279.98px) {
+  .reading-shell[data-nav-pref="open"]:has([data-reading-wide="true"]) .reading-sidebar[data-mobile="false"] {
+    position: fixed;
+    top: 3.5rem;
+    left: 0;
+    z-index: 35;
+    height: calc(100vh - 3.5rem);
+    box-shadow: 0 20px 40px -12px rgba(15, 23, 42, 0.28);
+  }
+}
+/* dioxus-ui FB-23: Tree grid/item lacks min-w-0 in dioxus-shadcn 0.8.0 */
+.reading-sidebar [role="tree"],
+.reading-sidebar [role="group"],
+.reading-sidebar [role="treeitem"],
+.reading-sidebar [data-dxui-tree-row] {
+  min-width: 0;
+}
