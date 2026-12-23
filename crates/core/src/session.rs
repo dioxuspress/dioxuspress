@@ -52,6 +52,16 @@ pub fn check_admin_session_state(
   Ok(())
 }
 
+/// 前端全局会话初始化状态（与 `Signal<Option<SessionUser>>` 正交）。
+///
+/// `accounts` 层在首屏水合后通过 `POST /api/auth/me` 异步拉取登录态；
+/// 在拉取返回前保持 `Loading`，避免 `/admin` 等鉴权外壳把「尚未查完」误判为 403。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionLoadState {
+  Loading,
+  Ready,
+}
+
 /// 会话用户信息，前后端共享
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionUser {

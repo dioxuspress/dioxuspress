@@ -4,6 +4,7 @@
 //! 无论 `payments` feature 开/关均可安全渲染（未开支付时只显示 Pro 会员与手动权益统计）。
 
 use dioxus::prelude::*;
+use dioxus::router::Link;
 use dioxus_shadcn::{Spinner, SpinnerSize};
 use module_course::pricing::Price;
 use module_course::server::{admin_commerce_overview, CurrencyRevenue, DailyOrderPoint};
@@ -59,8 +60,8 @@ pub fn AdminCommercePanel() -> Element {
                       "Pro 会员、课程权益与在线支付实收汇总"
                   }
               }
-              a {
-                  href: "/admin/entitlements",
+              Link {
+                  to: "/admin/entitlements",
                   class: "text-xs font-semibold text-primary hover:underline",
                   "管理权益与订单 →"
               }

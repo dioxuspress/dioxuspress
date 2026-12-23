@@ -6,9 +6,10 @@ use crate::server::{
   admin_set_moderation_settings, admin_set_user_ban, admin_set_user_role, AdminCommentRow,
   AdminReplyRow, AdminTopicRow, AdminUserRow, ModerationQueueRow, ADMIN_PAGE_SIZE,
 };
-use app_core::session::{SessionUser, ALL_ROLES};
+use app_core::session::{SessionLoadState, SessionUser, ALL_ROLES};
 use app_core::settings::{LlmFailureAction, ModerationSettings, ModerationThresholdsConfig};
 use dioxus::prelude::*;
+use dioxus::router::Link;
 use dioxus_shadcn::{
   button_class, use_density, AlertDialog, AlertDialogAction, AlertDialogActionVariant,
   AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
@@ -24,6 +25,60 @@ use dioxus_shadcn::{
 
 fn use_session_user_ctx() -> Option<Signal<Option<SessionUser>>> {
   try_use_context::<Signal<Option<SessionUser>>>()
+}
+
+fn use_session_load_state_ctx() -> Option<Signal<SessionLoadState>> {
+  try_use_context::<Signal<SessionLoadState>>()
+}
+
+/// 管理后台前端鉴权视图状态：区分「会话仍在拉取」「已确认管理员」「无权限」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdminAccess {
+  Loading,
+  Allowed,
+  Forbidden,
+}
+
+/// 纯函数：根据当前用户与会话加载态推导后台访问状态（缺省上下文或加载完非管理员均 fail-closed）。
+pub fn resolve_admin_access(
+  user: Option<&SessionUser>,
+  load_state: Option<SessionLoadState>,
+) -> AdminAccess {
+  if user.is_some_and(SessionUser::is_admin) {
+    return AdminAccess::Allowed;
+  }
+  match load_state {
+    Some(SessionLoadState::Loading) => AdminAccess::Loading,
+    Some(SessionLoadState::Ready) | None => AdminAccess::Forbidden,
+  }
+}
+
+/// 响应式读取当前后台访问状态（同时订阅 user 与 load_state 信号）。
+pub fn current_admin_access() -> AdminAccess {
+  let user = use_session_user_ctx().and_then(|s| s.read().clone());
+  let load_state = use_session_load_state_ctx().map(|s| *s.read());
+  resolve_admin_access(user.as_ref(), load_state)
+}
+
+/// 根据当前 `/admin*` 路径推导侧边栏激活 key（供嵌套持久化布局使用）。
+pub fn admin_active_key(path: &str) -> &'static str {
+  let clean = path.split(['?', '#']).next().unwrap_or(path).trim_end_matches('/');
+  match clean {
+    "/admin" | "" => "dashboard",
+    "/admin/users" => "users",
+    "/admin/comments" => "comments",
+    "/admin/topics" => "topics",
+    "/admin/entitlements" => "entitlements",
+    "/admin/moderation" => "moderation",
+    "/admin/moderation/settings" => "moderation-settings",
+    _ if clean.starts_with("/admin/moderation/settings/") => "moderation-settings",
+    _ if clean.starts_with("/admin/moderation/") => "moderation",
+    _ if clean.starts_with("/admin/users/") => "users",
+    _ if clean.starts_with("/admin/comments/") => "comments",
+    _ if clean.starts_with("/admin/topics/") => "topics",
+    _ if clean.starts_with("/admin/entitlements/") => "entitlements",
+    _ => "dashboard",
+  }
 }
 
 /// 当前用户是否为 admin
@@ -58,7 +113,9 @@ pub fn ForbiddenPanel() -> Element {
               p { class: "text-sm text-slate-500 dark:text-slate-400",
                   "你当前的账号没有访问后台的权限。如果你确认应当拥有该权限，请联系站点管理员或在数据库中将 role 调整为 admin。"
               }
-              a { href: "/", class: button_class(ButtonVariant::Primary, ButtonSize::Md, UiDensity::Comfortable, "mt-6"),
+              Link {
+                  to: "/",
+                  class: button_class(ButtonVariant::Primary, ButtonSize::Md, UiDensity::Comfortable, "mt-6"),
                   "返回首页"
               }
           }
@@ -66,13 +123,53 @@ pub fn ForbiddenPanel() -> Element {
   }
 }
 
-/// 管理后台公共外壳（侧边导航 + 内容区）。app 组合根可复用此 chrome
-/// 渲染跨模块管理页（如课程权益）而无需让 admin 模块反向依赖业务模块。
+/// 标记当前组件子树已经处于持久化外层 `AdminShell` 内，避免嵌套页面重复渲染侧边栏。
+#[derive(Clone, Copy)]
+struct InsideAdminShell;
+
+#[component]
+fn AdminAuthLoading() -> Element {
+  rsx! {
+      document::Meta { name: "robots", content: "noindex, nofollow" }
+      section { class: "min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950",
+          div { class: "flex flex-col items-center gap-3 text-center px-4",
+              Spinner { size: SpinnerSize::Lg, class: "border-t-primary" }
+              p { class: "text-sm text-slate-500 dark:text-slate-400",
+                  "正在校验管理员权限…"
+              }
+          }
+      }
+  }
+}
+
+/// 管理后台公共外壳（权限门禁 + 侧边导航 + 内容区）。
+///
+/// 当外层嵌套路由布局已挂载 `AdminShell` 时，内层页面中的 `AdminShell` 自动透传 `{children}`，
+/// 既保证切页时 `<aside>` 持久不重绘，又保持独立渲染各 `Admin*Page` 的向后兼容。
 #[component]
 pub fn AdminShell(active: String, children: Element) -> Element {
+  if try_use_context::<InsideAdminShell>().is_some() {
+    return rsx! { {children} };
+  }
+  rsx! {
+      AdminShellOuter { active, {children} }
+  }
+}
+
+#[component]
+fn AdminShellOuter(active: String, children: Element) -> Element {
+  match current_admin_access() {
+    AdminAccess::Loading => rsx! { AdminAuthLoading {} },
+    AdminAccess::Forbidden => rsx! { ForbiddenPanel {} },
+    AdminAccess::Allowed => rsx! { AdminShellFrame { active, {children} } },
+  }
+}
+
+#[component]
+fn AdminShellFrame(active: String, children: Element) -> Element {
+  use_context_provider(|| InsideAdminShell);
   // 课程权益页只在编译了课程层时存在（docs/FEATURE_TIERS.md）。
-  let has_course =
-    app_core::engines::module::default_module_specs().iter().any(|s| s.id == "course");
+  let has_course = has_course_module();
   rsx! {
       document::Meta { name: "robots", content: "noindex, nofollow" }
       section { class: "min-h-screen bg-slate-50 dark:bg-slate-950",
@@ -110,7 +207,12 @@ fn AdminNavLink(href: String, label: String, key_id: String, active: String) -> 
     "block px-3 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
   };
   rsx! {
-      a { href: "{href}", class: "{class}", "{label}" }
+      Link {
+          to: href,
+          class: "{class}",
+          "aria-current": is_active.then_some("page"),
+          "{label}"
+      }
   }
 }
 
@@ -129,10 +231,15 @@ fn Loading() -> Element {
 
 #[component]
 pub fn AdminDashboardPage(#[props(default)] children: Element) -> Element {
-  if !is_current_user_admin() {
-    return rsx! { ForbiddenPanel {} };
+  rsx! {
+      AdminShell { active: "dashboard".to_string(),
+          AdminDashboardBody { {children} }
+      }
   }
+}
 
+#[component]
+fn AdminDashboardBody(#[props(default)] children: Element) -> Element {
   // 重构 B6 评估：admin 后台全部保留 use_resource，**不** 迁移到 use_server_future。
   // 理由：后台鉴权（非 admin 渲染 403）、纯交互管理面板，不需 SEO / 首屏预渲染，
   // 且不应被公共缓存。
@@ -140,72 +247,80 @@ pub fn AdminDashboardPage(#[props(default)] children: Element) -> Element {
   let overview = res.read().as_ref().cloned().flatten();
 
   rsx! {
-      AdminShell { active: "dashboard".to_string(),
-          div { class: "flex items-center justify-between mb-6",
-              h1 { class: "text-2xl font-extrabold text-slate-900 dark:text-white", "概览" }
-              span { class: "text-xs text-slate-500 dark:text-slate-400", "实时数据库统计" }
-          }
+      div { class: "flex items-center justify-between mb-6",
+          h1 { class: "text-2xl font-extrabold text-slate-900 dark:text-white", "概览" }
+          span { class: "text-xs text-slate-500 dark:text-slate-400", "实时数据库统计" }
+      }
 
-          match overview {
-              None => rsx! { Loading {} },
-              Some(data) => rsx! {
-                  div { class: "grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8",
-                      StatCard {
-                          label: "用户".to_string(),
-                          value: data.user_count,
-                          icon: "👥".to_string(),
-                          subtext: if data.new_users_7d > 0 { Some(format!("+{} 近7日", data.new_users_7d)) } else { None },
-                          href: Some("/admin/users".to_string()),
-                      }
-                      StatCard {
-                          label: "管理员".to_string(),
-                          value: data.admin_count,
-                          icon: "🛡️".to_string(),
-                          href: Some("/admin/users".to_string()),
-                      }
-                      StatCard {
-                          label: "已封禁".to_string(),
-                          value: data.banned_user_count,
-                          icon: "🚫".to_string(),
-                          highlight: data.banned_user_count > 0,
-                          href: Some("/admin/users".to_string()),
-                      }
-                      StatCard {
-                          label: "待复核审核".to_string(),
-                          value: data.moderation_pending_count,
-                          icon: "🚨".to_string(),
-                          highlight: data.moderation_pending_count > 0,
-                          href: Some("/admin/moderation".to_string()),
-                      }
-                      StatCard {
-                          label: "评论".to_string(),
-                          value: data.comment_count,
-                          icon: "💬".to_string(),
-                          href: Some("/admin/comments".to_string()),
-                      }
-                      StatCard {
-                          label: "话题".to_string(),
-                          value: data.topic_count,
-                          icon: "📌".to_string(),
-                          href: Some("/admin/topics".to_string()),
-                      }
-                      StatCard {
-                          label: "回复".to_string(),
-                          value: data.reply_count,
-                          icon: "↪️".to_string(),
-                          href: Some("/admin/topics".to_string()),
-                      }
-                      StatCard {
-                          label: "标注".to_string(),
-                          value: data.annotation_count,
-                          icon: "✏️".to_string(),
+      match overview {
+          None => rsx! {
+              div { class: "grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8",
+                  for i in 0..8 {
+                      div {
+                          key: "{i}",
+                          class: "rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 p-5 h-24 animate-pulse",
                       }
                   }
-
-                  {children}
-              },
-          }
+              }
+          },
+          Some(data) => rsx! {
+              div { class: "grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8",
+                  StatCard {
+                      label: "用户".to_string(),
+                      value: data.user_count,
+                      icon: "👥".to_string(),
+                      subtext: if data.new_users_7d > 0 { Some(format!("+{} 近7日", data.new_users_7d)) } else { None },
+                      href: Some("/admin/users".to_string()),
+                  }
+                  StatCard {
+                      label: "管理员".to_string(),
+                      value: data.admin_count,
+                      icon: "🛡️".to_string(),
+                      href: Some("/admin/users".to_string()),
+                  }
+                  StatCard {
+                      label: "已封禁".to_string(),
+                      value: data.banned_user_count,
+                      icon: "🚫".to_string(),
+                      highlight: data.banned_user_count > 0,
+                      href: Some("/admin/users".to_string()),
+                  }
+                  StatCard {
+                      label: "待复核审核".to_string(),
+                      value: data.moderation_pending_count,
+                      icon: "🚨".to_string(),
+                      highlight: data.moderation_pending_count > 0,
+                      href: Some("/admin/moderation".to_string()),
+                  }
+                  StatCard {
+                      label: "评论".to_string(),
+                      value: data.comment_count,
+                      icon: "💬".to_string(),
+                      href: Some("/admin/comments".to_string()),
+                  }
+                  StatCard {
+                      label: "话题".to_string(),
+                      value: data.topic_count,
+                      icon: "📌".to_string(),
+                      href: Some("/admin/topics".to_string()),
+                  }
+                  StatCard {
+                      label: "回复".to_string(),
+                      value: data.reply_count,
+                      icon: "↪️".to_string(),
+                      href: Some("/admin/topics".to_string()),
+                  }
+                  StatCard {
+                      label: "标注".to_string(),
+                      value: data.annotation_count,
+                      icon: "✏️".to_string(),
+                  }
+              }
+          },
       }
+
+      // 与核心统计并行拉取，避免「先等 admin_overview 再开始加载业务看板」的二级瀑布流。
+      {children}
   }
 }
 
@@ -244,7 +359,7 @@ fn StatCard(
   };
   if let Some(target) = href {
     rsx! {
-        a { href: "{target}", class: "{card_cls}", {inner} }
+        Link { to: target, class: "{card_cls}", {inner} }
     }
   } else {
     rsx! {
@@ -259,10 +374,15 @@ fn StatCard(
 
 #[component]
 pub fn AdminUsersPage() -> Element {
-  if !is_current_user_admin() {
-    return rsx! { ForbiddenPanel {} };
+  rsx! {
+      AdminShell { active: "users".to_string(),
+          AdminUsersBody {}
+      }
   }
+}
 
+#[component]
+fn AdminUsersBody() -> Element {
   let self_id = current_user_id();
   let has_course = has_course_module();
 
@@ -296,11 +416,10 @@ pub fn AdminUsersPage() -> Element {
     !applied_query().trim().is_empty() || role_filter() != "all" || status_filter() != "all";
 
   rsx! {
-      AdminShell { active: "users".to_string(),
-          div { class: "flex items-center justify-between mb-6",
-              h1 { class: "text-2xl font-extrabold text-slate-900 dark:text-white", "用户" }
-              span { class: "text-sm text-slate-500", "共 {total} 个用户" }
-          }
+      div { class: "flex items-center justify-between mb-6",
+          h1 { class: "text-2xl font-extrabold text-slate-900 dark:text-white", "用户" }
+          span { class: "text-sm text-slate-500", "共 {total} 个用户" }
+      }
 
           // 搜索与筛选栏
           form {
@@ -403,7 +522,6 @@ pub fn AdminUsersPage() -> Element {
                   Pagination { page: page(), total_pages, on_change: move |new_page: u32| page.set(new_page) }
               },
           }
-      }
   }
 }
 
@@ -492,8 +610,8 @@ fn UserRow(
               }
 
               if has_course {
-                  a {
-                      href: "/admin/entitlements?user_id={user.id}",
+                  Link {
+                      to: format!("/admin/entitlements?user_id={}", user.id),
                       class: button_class(ButtonVariant::Outline, ButtonSize::Sm, density, ""),
                       "权益"
                   }
@@ -630,10 +748,15 @@ fn UserRow(
 
 #[component]
 pub fn AdminCommentsPage() -> Element {
-  if !is_current_user_admin() {
-    return rsx! { ForbiddenPanel {} };
+  rsx! {
+      AdminShell { active: "comments".to_string(),
+          AdminCommentsBody {}
+      }
   }
+}
 
+#[component]
+fn AdminCommentsBody() -> Element {
   let mut page = use_signal(|| 0u32);
   let mut error = use_signal::<Option<String>>(|| None);
   let mut bump = use_signal(|| 0u32);
@@ -648,11 +771,10 @@ pub fn AdminCommentsPage() -> Element {
   let total_pages = compute_total_pages(total, ADMIN_PAGE_SIZE);
 
   rsx! {
-      AdminShell { active: "comments".to_string(),
-          div { class: "flex items-center justify-between mb-6",
-              h1 { class: "text-2xl font-extrabold text-slate-900 dark:text-white", "评论" }
-              span { class: "text-sm text-slate-500", "共 {total} 条" }
-          }
+      div { class: "flex items-center justify-between mb-6",
+          h1 { class: "text-2xl font-extrabold text-slate-900 dark:text-white", "评论" }
+          span { class: "text-sm text-slate-500", "共 {total} 条" }
+      }
 
           if let Some(err) = error() {
               div { class: "mb-4 px-4 py-2 bg-red-50 dark:bg-red-900/20 text-sm text-red-700 dark:text-red-400 rounded-lg",
@@ -688,7 +810,6 @@ pub fn AdminCommentsPage() -> Element {
                   Pagination { page: page(), total_pages, on_change: move |new_page: u32| page.set(new_page) }
               },
           }
-      }
   }
 }
 
@@ -702,7 +823,7 @@ fn CommentRow(comment: AdminCommentRow, on_deleted: EventHandler<Result<(), Stri
               div { class: "flex items-center gap-2 mb-1 text-xs text-slate-500 flex-wrap",
                   span { class: "font-semibold text-slate-700 dark:text-slate-200", "{comment.author}" }
                   span { "·" }
-                  a { href: "/blog/{comment.blog_id}", class: "text-primary hover:underline truncate max-w-xs",
+                  Link { to: format!("/blog/{}", comment.blog_id), class: "text-primary hover:underline truncate max-w-xs",
                       "{comment.blog_id}"
                   }
                   span { "·" }
@@ -742,10 +863,15 @@ fn CommentRow(comment: AdminCommentRow, on_deleted: EventHandler<Result<(), Stri
 
 #[component]
 pub fn AdminTopicsPage() -> Element {
-  if !is_current_user_admin() {
-    return rsx! { ForbiddenPanel {} };
+  rsx! {
+      AdminShell { active: "topics".to_string(),
+          AdminTopicsBody {}
+      }
   }
+}
 
+#[component]
+fn AdminTopicsBody() -> Element {
   let mut page = use_signal(|| 0u32);
   let mut error = use_signal::<Option<String>>(|| None);
   let mut bump = use_signal(|| 0u32);
@@ -760,11 +886,10 @@ pub fn AdminTopicsPage() -> Element {
   let total_pages = compute_total_pages(total, ADMIN_PAGE_SIZE);
 
   rsx! {
-      AdminShell { active: "topics".to_string(),
-          div { class: "flex items-center justify-between mb-6",
-              h1 { class: "text-2xl font-extrabold text-slate-900 dark:text-white", "话题" }
-              span { class: "text-sm text-slate-500", "共 {total} 个" }
-          }
+      div { class: "flex items-center justify-between mb-6",
+          h1 { class: "text-2xl font-extrabold text-slate-900 dark:text-white", "话题" }
+          span { class: "text-sm text-slate-500", "共 {total} 个" }
+      }
 
           if let Some(err) = error() {
               div { class: "mb-4 px-4 py-2 bg-red-50 dark:bg-red-900/20 text-sm text-red-700 dark:text-red-400 rounded-lg",
@@ -804,7 +929,6 @@ pub fn AdminTopicsPage() -> Element {
           div { class: "mt-8 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/50 dark:bg-amber-900/20 p-4 text-sm text-amber-800 dark:text-amber-300",
               "提示：删除话题会级联删除所有回复。只删单条回复：点话题行的「N 回复」展开后逐条删除。"
           }
-      }
   }
 }
 
@@ -836,7 +960,7 @@ fn TopicRow(topic: AdminTopicRow, on_deleted: EventHandler<Result<(), String>>) 
                       "{topic.reply_count} 回复"
                   }
               }
-              a { href: "/topics/{topic.id}",
+              Link { to: format!("/topics/{}", topic.id),
                   class: "block text-sm font-semibold text-slate-900 dark:text-white truncate hover:text-primary",
                   "{topic.title}"
               }
@@ -1036,10 +1160,15 @@ fn Pagination(page: u32, total_pages: u32, on_change: EventHandler<u32>) -> Elem
 
 #[component]
 pub fn AdminModerationPage() -> Element {
-  if !is_current_user_admin() {
-    return rsx! { ForbiddenPanel {} };
+  rsx! {
+      AdminShell { active: "moderation".to_string(),
+          AdminModerationBody {}
+      }
   }
+}
 
+#[component]
+fn AdminModerationBody() -> Element {
   let mut filter = use_signal(|| "pending".to_string()); // pending / approved / rejected / all
   let mut error = use_signal::<Option<String>>(|| None);
   let mut bump = use_signal(|| 0u32);
@@ -1077,11 +1206,10 @@ pub fn AdminModerationPage() -> Element {
   };
 
   rsx! {
-      AdminShell { active: "moderation".to_string(),
-          div { class: "flex items-center justify-between mb-6",
-              h1 { class: "text-2xl font-extrabold text-slate-900 dark:text-white", "审核队列" }
-              span { class: "text-sm text-slate-500", "共 {rows.len()} 条" }
-          }
+      div { class: "flex items-center justify-between mb-6",
+          h1 { class: "text-2xl font-extrabold text-slate-900 dark:text-white", "审核队列" }
+          span { class: "text-sm text-slate-500", "共 {rows.len()} 条" }
+      }
 
           Tabs {
               variant: TabsVariant::Underline,
@@ -1199,7 +1327,6 @@ pub fn AdminModerationPage() -> Element {
                   }
               }
           }
-      }
   }
 }
 
@@ -1377,10 +1504,15 @@ fn vec_to_lines(items: &[String]) -> String {
 
 #[component]
 pub fn AdminModerationSettingsPage() -> Element {
-  if !is_current_user_admin() {
-    return rsx! { ForbiddenPanel {} };
+  rsx! {
+      AdminShell { active: "moderation-settings".to_string(),
+          AdminModerationSettingsBody {}
+      }
   }
+}
 
+#[component]
+fn AdminModerationSettingsBody() -> Element {
   // 强制刷新计数：保存成功后 bump 让 use_resource 重跑。
   let mut bump = use_signal(|| 0u32);
   let res = use_resource(move || {
@@ -1466,10 +1598,9 @@ pub fn AdminModerationSettingsPage() -> Element {
   let help_cls = "text-xs text-slate-500 dark:text-slate-400 mt-1";
 
   rsx! {
-      AdminShell { active: "moderation-settings".to_string(),
-          h1 { class: "text-2xl font-extrabold text-slate-900 dark:text-white mb-2",
-              "审核设置"
-          }
+      h1 { class: "text-2xl font-extrabold text-slate-900 dark:text-white mb-2",
+          "审核设置"
+      }
           p { class: "text-sm text-slate-500 dark:text-slate-400 mb-6",
               "改动会原子写回 assets/site.json 并立即热重载审核流水线（无需重启进程）。"
           }
@@ -1600,7 +1731,6 @@ pub fn AdminModerationSettingsPage() -> Element {
                   }
               }
           }
-      }
   }
 }
 
@@ -1674,5 +1804,66 @@ mod tests {
   fn vec_to_lines_round_trips_with_lines_to_vec() {
     let items = vec!["a.com".to_string(), "b.com".to_string()];
     assert_eq!(lines_to_vec(&vec_to_lines(&items)), items);
+  }
+
+  #[test]
+  fn resolve_admin_access_handles_loading_ready_and_missing_context() {
+    let admin = SessionUser {
+      id: 1,
+      nickname: "root".into(),
+      avatar_url: None,
+      role: "admin".into(),
+      token_version: 0,
+    };
+    let member = SessionUser {
+      id: 2,
+      nickname: "alice".into(),
+      avatar_url: None,
+      role: "member".into(),
+      token_version: 0,
+    };
+
+    // 管理员在任意加载状态下均立即放行
+    assert_eq!(
+      resolve_admin_access(Some(&admin), Some(SessionLoadState::Loading)),
+      AdminAccess::Allowed
+    );
+    assert_eq!(
+      resolve_admin_access(Some(&admin), Some(SessionLoadState::Ready)),
+      AdminAccess::Allowed
+    );
+    assert_eq!(resolve_admin_access(Some(&admin), None), AdminAccess::Allowed);
+
+    // 未登录 / 非管理员在会话加载中返回 Loading，避免首屏闪现 403
+    assert_eq!(resolve_admin_access(None, Some(SessionLoadState::Loading)), AdminAccess::Loading);
+    assert_eq!(
+      resolve_admin_access(Some(&member), Some(SessionLoadState::Loading)),
+      AdminAccess::Loading
+    );
+
+    // 加载完成后或缺少状态上下文一律 fail-closed 返回 Forbidden
+    assert_eq!(resolve_admin_access(None, Some(SessionLoadState::Ready)), AdminAccess::Forbidden);
+    assert_eq!(
+      resolve_admin_access(Some(&member), Some(SessionLoadState::Ready)),
+      AdminAccess::Forbidden
+    );
+    assert_eq!(resolve_admin_access(None, None), AdminAccess::Forbidden);
+    assert_eq!(resolve_admin_access(Some(&member), None), AdminAccess::Forbidden);
+  }
+
+  #[test]
+  fn admin_active_key_maps_all_routes_and_queries() {
+    assert_eq!(admin_active_key("/admin"), "dashboard");
+    assert_eq!(admin_active_key("/admin/"), "dashboard");
+    assert_eq!(admin_active_key("/admin/users"), "users");
+    assert_eq!(admin_active_key("/admin/users?page=2"), "users");
+    assert_eq!(admin_active_key("/admin/comments"), "comments");
+    assert_eq!(admin_active_key("/admin/topics"), "topics");
+    assert_eq!(admin_active_key("/admin/entitlements"), "entitlements");
+    assert_eq!(admin_active_key("/admin/entitlements?user_id=7#top"), "entitlements");
+    assert_eq!(admin_active_key("/admin/moderation"), "moderation");
+    assert_eq!(admin_active_key("/admin/moderation/settings"), "moderation-settings");
+    assert_eq!(admin_active_key("/admin/moderation/settings/"), "moderation-settings");
+    assert_eq!(admin_active_key("/admin/unknown"), "dashboard");
   }
 }

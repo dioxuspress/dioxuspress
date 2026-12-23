@@ -13,7 +13,7 @@ use crate::components::theme_picker::use_theme_version_provider;
 use crate::i18n::init_i18n;
 use crate::routes::Route;
 use crate::server::get_aggregated_theme_css;
-use app_core::session::SessionUser;
+use app_core::session::{SessionLoadState, SessionUser};
 use module_search::search::{use_search_open_provider, SearchModal};
 
 /// Static assets used by the application.
@@ -704,14 +704,25 @@ pub fn AppShell(#[props(default)] tailwind_css: Option<Asset>, children: Element
   let user: Signal<Option<SessionUser>> = use_signal(|| None);
   use_context_provider(|| user);
 
+  let session_load_state: Signal<SessionLoadState> = use_signal(|| {
+    if cfg!(feature = "accounts") {
+      SessionLoadState::Loading
+    } else {
+      SessionLoadState::Ready
+    }
+  });
+  use_context_provider(|| session_load_state);
+
   #[cfg(feature = "accounts")]
   {
     let mut user_signal = user;
+    let mut state_signal = session_load_state;
     use_effect(move || {
       spawn(async move {
         if let Ok(Some(u)) = crate::server::get_current_user().await {
           user_signal.set(Some(u));
         }
+        state_signal.set(SessionLoadState::Ready);
       });
     });
   }
