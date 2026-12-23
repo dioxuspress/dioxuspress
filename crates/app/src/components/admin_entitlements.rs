@@ -10,7 +10,7 @@ use dioxus_shadcn::{
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 };
 
-use module_admin::admin::{is_current_user_admin, AdminShell, ForbiddenPanel};
+use module_admin::admin::AdminShell;
 use module_course::server::{
   grant_entitlement, grant_membership, list_entitlements, list_memberships, revoke_entitlement,
   revoke_membership, EntitlementInfo, MembershipAdminInfo,
@@ -19,10 +19,15 @@ use module_course::server::{
 /// `/admin/entitlements`：列出全部权益 + 手动授予 / 撤销。
 #[component]
 pub fn AdminEntitlementsPage() -> Element {
-  if !is_current_user_admin() {
-    return rsx! { ForbiddenPanel {} };
+  rsx! {
+      AdminShell { active: "entitlements".to_string(),
+          AdminEntitlementsBody {}
+      }
   }
+}
 
+#[component]
+fn AdminEntitlementsBody() -> Element {
   // admin 后台一律 use_resource（鉴权 + 强交互，非 SEO）。
   let mut rows_res = use_resource(|| async move { list_entitlements().await.unwrap_or_default() });
   let rows: Vec<EntitlementInfo> = rows_res.read().clone().unwrap_or_default();
@@ -75,8 +80,7 @@ pub fn AdminEntitlementsPage() -> Element {
   };
 
   rsx! {
-      AdminShell { active: "entitlements".to_string(),
-          h1 { class: "text-2xl font-extrabold text-slate-900 dark:text-white mb-2", "课程权益" }
+      h1 { class: "text-2xl font-extrabold text-slate-900 dark:text-white mb-2", "课程权益" }
           p { class: "text-sm text-slate-500 dark:text-slate-400 mb-6",
               "为用户手动开通课程访问权益（线下售卖 / 优惠后开通）。在线支付接入后将自动写入。"
           }
@@ -167,7 +171,6 @@ pub fn AdminEntitlementsPage() -> Element {
           MembershipSection { initial_user_id: prefill_uid() }
 
           OrdersSection {}
-      }
   }
 }
 

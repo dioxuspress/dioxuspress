@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use dioxus::router::{Link, Routable};
+use dioxus::router::{Link, Outlet, Routable};
 use dioxus_shadcn::{
   badge_class, BadgeVariant, Button, ButtonSize, ButtonVariant, Spinner, SpinnerSize,
 };
@@ -159,6 +159,36 @@ fn course_showcase() -> Element {
   }
 }
 
+/// 与具体 `Route` 枚举解耦的管理后台持久外壳，供默认 `Route` 与宿主站点（如 `SiteRoute`）
+/// 的嵌套 `#[layout(...)]` 共用：切页时保持 `<aside>` 与权限门禁持续挂载不闪烁。
+#[component]
+pub fn AdminShellLayout(current_path: String, children: Element) -> Element {
+  #[cfg(feature = "accounts")]
+  {
+    let active = module_admin::admin::admin_active_key(&current_path).to_string();
+    rsx! {
+        module_admin::admin::AdminShell { active, {children} }
+    }
+  }
+  #[cfg(not(feature = "accounts"))]
+  {
+    let _ = current_path;
+    rsx! { {children} }
+  }
+}
+
+/// DioxusPress 默认 `Route` 的 `/admin/*` 嵌套布局入口组件。
+#[component]
+pub fn AdminLayout() -> Element {
+  let current_path = use_route::<Route>().to_string();
+  rsx! {
+      AdminShellLayout {
+          current_path,
+          Outlet::<Route> {}
+      }
+  }
+}
+
 // `dioxus-router-macro` 在 `/:..path` 等不可失败 catch-all 分支后仍生成兜底错误返回，
 // Rust 1.100+ 会将其判定为 `unreachable_code`；收窄到独立子模块内豁免。
 #[allow(unreachable_code)]
@@ -224,21 +254,22 @@ mod route_def {
         #[route("/me/orders")]
         MyOrders {},
 
-        // Admin 后台（页面内部判断 role，非 admin 渲染 403 占位）
-        #[route("/admin")]
-        AdminDashboard {},
-        #[route("/admin/users")]
-        AdminUsers {},
-        #[route("/admin/comments")]
-        AdminComments {},
-        #[route("/admin/topics")]
-        AdminTopics {},
-        #[route("/admin/entitlements")]
-        AdminEntitlements {},
-        #[route("/admin/moderation")]
-        AdminModeration {},
-        #[route("/admin/moderation/settings")]
-        AdminModerationSettings {},
+        // Admin 后台（嵌套持久化侧边栏 + 加载态鉴权外壳）
+        #[layout(AdminLayout)]
+            #[route("/admin")]
+            AdminDashboard {},
+            #[route("/admin/users")]
+            AdminUsers {},
+            #[route("/admin/comments")]
+            AdminComments {},
+            #[route("/admin/topics")]
+            AdminTopics {},
+            #[route("/admin/entitlements")]
+            AdminEntitlements {},
+            #[route("/admin/moderation")]
+            AdminModeration {},
+            #[route("/admin/moderation/settings")]
+            AdminModerationSettings {},
   }
 }
 pub use route_def::Route;
@@ -720,7 +751,9 @@ pub fn Podcast() -> Element {
 
 #[cfg(test)]
 mod tests {
-  use super::starts_with_h1;
+  use std::str::FromStr;
+
+  use super::{starts_with_h1, Route};
 
   #[test]
   fn detects_leading_h1() {
@@ -728,5 +761,23 @@ mod tests {
     assert!(!starts_with_h1("正文\n# 标题"));
     assert!(!starts_with_h1("## 小节"));
     assert!(!starts_with_h1(""));
+  }
+
+  #[test]
+  fn admin_routes_parse_including_query_params() {
+    assert_eq!(Route::from_str("/admin").ok(), Some(Route::AdminDashboard {}));
+    assert_eq!(Route::from_str("/admin/users").ok(), Some(Route::AdminUsers {}));
+    assert_eq!(Route::from_str("/admin/comments").ok(), Some(Route::AdminComments {}));
+    assert_eq!(Route::from_str("/admin/topics").ok(), Some(Route::AdminTopics {}));
+    assert_eq!(Route::from_str("/admin/entitlements").ok(), Some(Route::AdminEntitlements {}));
+    assert_eq!(
+      Route::from_str("/admin/entitlements?user_id=7").ok(),
+      Some(Route::AdminEntitlements {})
+    );
+    assert_eq!(Route::from_str("/admin/moderation").ok(), Some(Route::AdminModeration {}));
+    assert_eq!(
+      Route::from_str("/admin/moderation/settings").ok(),
+      Some(Route::AdminModerationSettings {})
+    );
   }
 }
