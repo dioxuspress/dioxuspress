@@ -13,6 +13,45 @@ pub fn is_known_role(role: &str) -> bool {
   ALL_ROLES.contains(&role)
 }
 
+/// 是否允许执行社区/课程写操作（`guest` 为只读角色）。
+pub fn can_write_ugc(role: &str) -> bool {
+  matches!(role, ROLE_ADMIN | ROLE_MEMBER)
+}
+
+/// 校验 DB 用户记录与当前 JWT 会话是否仍然有效（纯函数，供 `require_session_verified` 单测）。
+pub fn check_verified_session_state(
+  db_token_version: i32,
+  db_banned: bool,
+  session_token_version: i32,
+) -> Result<(), &'static str> {
+  if db_banned {
+    return Err("账号已被封禁");
+  }
+  if db_token_version != session_token_version {
+    return Err("会话已失效，请重新登录");
+  }
+  Ok(())
+}
+
+/// 校验 DB 管理员记录与当前 JWT 会话是否仍然有效（纯函数，供 `require_admin` 单测）。
+pub fn check_admin_session_state(
+  db_role: &str,
+  db_token_version: i32,
+  db_banned: bool,
+  session_token_version: i32,
+) -> Result<(), String> {
+  if db_banned {
+    return Err("账号已被封禁".to_string());
+  }
+  if db_role != ROLE_ADMIN {
+    return Err(format!("管理员权限已撤销（当前角色: {}）", db_role));
+  }
+  if db_token_version != session_token_version {
+    return Err("会话已失效，请重新登录".to_string());
+  }
+  Ok(())
+}
+
 /// 会话用户信息，前后端共享
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionUser {
@@ -226,10 +265,29 @@ pub async fn require_session_verified() -> Result<SessionUser, dioxus::fullstack
       ServerFnError::new("会话校验失败".to_string())
     })?
     .ok_or_else(|| ServerFnError::new("用户已不存在或已被删除".to_string()))?;
-  if db_user.token_version != session.token_version {
-    return Err(ServerFnError::new("会话已失效，请重新登录".to_string()));
+  check_verified_session_state(db_user.token_version, db_user.is_banned(), session.token_version)
+    .map_err(|msg| ServerFnError::new(msg.to_string()))?;
+  Ok(SessionUser {
+    id: db_user.id,
+    nickname: db_user.nickname,
+    avatar_url: db_user.avatar_url,
+    role: db_user.role,
+    token_version: db_user.token_version,
+  })
+}
+
+/// 要求当前会话已通过 DB 复核（未封禁、未吊销）且具备写入权限（`admin` 或 `member`）。
+///
+/// `guest` 角色为全站只读，不能发表评论、话题、回复、标注、进度或上传图片。
+#[cfg(feature = "server")]
+pub async fn require_active_writer() -> Result<SessionUser, dioxus::fullstack::ServerFnError> {
+  let user = require_session_verified().await?;
+  if !can_write_ugc(&user.role) {
+    return Err(dioxus::fullstack::ServerFnError::new(
+      "当前账号为只读角色（guest），无权执行写操作".to_string(),
+    ));
   }
-  Ok(session)
+  Ok(user)
 }
 
 /// [M1] 原子递增指定用户的 `token_version`，立即吊销其所有历史 JWT 会话（登出 / 改权 / 封禁共用）。
@@ -282,14 +340,20 @@ pub async fn require_admin() -> Result<SessionUser, dioxus::fullstack::ServerFnE
     .await
     .map_err(|e| ServerFnError::new(format!("admin 权限校验失败: {}", e)))?
     .ok_or_else(|| ServerFnError::new("用户已不存在或已被删除".to_string()))?;
-  if db_user.role != ROLE_ADMIN {
-    return Err(ServerFnError::new(format!("管理员权限已撤销（当前角色: {}）", db_user.role)));
-  }
-  // S4：token 版本回查（复用同一次 DB 查询结果，无额外 round-trip）。
-  if db_user.token_version != user_from_jwt.token_version {
-    return Err(ServerFnError::new("会话已失效，请重新登录".to_string()));
-  }
-  Ok(user_from_jwt)
+  check_admin_session_state(
+    &db_user.role,
+    db_user.token_version,
+    db_user.is_banned(),
+    user_from_jwt.token_version,
+  )
+  .map_err(ServerFnError::new)?;
+  Ok(SessionUser {
+    id: db_user.id,
+    nickname: db_user.nickname,
+    avatar_url: db_user.avatar_url,
+    role: db_user.role,
+    token_version: db_user.token_version,
+  })
 }
 
 #[cfg(test)]
@@ -334,6 +398,32 @@ mod tests {
     assert!(!user_with_role(ROLE_MEMBER).is_admin());
     assert!(!user_with_role(ROLE_GUEST).is_admin());
     assert!(!user_with_role("unknown").is_admin());
+  }
+
+  #[test]
+  fn can_write_ugc_blocks_guest_and_unknown_roles() {
+    assert!(can_write_ugc(ROLE_ADMIN));
+    assert!(can_write_ugc(ROLE_MEMBER));
+    assert!(!can_write_ugc(ROLE_GUEST));
+    assert!(!can_write_ugc(""));
+    assert!(!can_write_ugc("unknown"));
+  }
+
+  #[test]
+  fn verified_session_state_blocks_banned_and_stale_tokens() {
+    assert!(check_verified_session_state(2, false, 2).is_ok());
+    assert_eq!(check_verified_session_state(2, true, 2), Err("账号已被封禁"));
+    assert_eq!(check_verified_session_state(3, false, 2), Err("会话已失效，请重新登录"));
+    // Banned check takes precedence even if token_version also bumped
+    assert_eq!(check_verified_session_state(3, true, 2), Err("账号已被封禁"));
+  }
+
+  #[test]
+  fn admin_session_state_blocks_banned_demoted_and_stale() {
+    assert!(check_admin_session_state(ROLE_ADMIN, 1, false, 1).is_ok());
+    assert!(check_admin_session_state(ROLE_ADMIN, 1, true, 1).is_err());
+    assert!(check_admin_session_state(ROLE_MEMBER, 1, false, 1).is_err());
+    assert!(check_admin_session_state(ROLE_ADMIN, 2, false, 1).is_err());
   }
 
   #[cfg(feature = "server")]

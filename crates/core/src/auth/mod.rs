@@ -19,6 +19,10 @@ use serde_json::Value;
 #[cfg(feature = "server")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// 账号已被管理员封禁时由 OAuth 回调返回的固定错误码，供路由重定向到 `/?error=account_banned`。
+#[cfg(feature = "server")]
+pub const ACCOUNT_BANNED_ERROR_CODE: &str = "ACCOUNT_BANNED";
+
 /// PKCE / state 条目的过期时间（5 分钟）。也是 oauth_pkce cookie 的 Max-Age。
 #[cfg(feature = "server")]
 pub const PKCE_TTL_SECS: u64 = 5 * 60;
@@ -356,6 +360,10 @@ impl AuthService {
 
     if let Some(ident) = identity {
       let user = user::Entity::find_by_id(ident.user_id).one(db).await?.ok_or("找不到关联用户")?;
+      if user.is_banned() {
+        tracing::warn!(user_id = user.id, provider, "auth: blocked login for banned user");
+        return Err(crate::error::AppError::auth(ACCOUNT_BANNED_ERROR_CODE));
+      }
       Ok(user)
     } else {
       // 事务包裹：user 与 user_identity 要么同时成功要么同时回滚，避免孤儿 user

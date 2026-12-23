@@ -29,9 +29,24 @@ pub fn AdminEntitlementsPage() -> Element {
   let loaded = rows_res.read().is_some();
 
   let mut user_id = use_signal(String::new);
+  let mut prefill_uid = use_signal::<Option<String>>(|| None);
   let mut course_slug = use_signal(String::new);
   let mut granting = use_signal(|| false);
   let mut msg = use_signal(String::new);
+
+  // 从 /admin/users 跳入 `/admin/entitlements?user_id=<id>` 时自动预填用户 ID（水合后执行）。
+  use_effect(move || {
+    if let Some(raw) = widgets::browser::query_param("user_id") {
+      let trimmed = raw.trim();
+      if trimmed.parse::<i32>().is_ok_and(|id| id > 0) {
+        let val = trimmed.to_string();
+        if user_id().is_empty() {
+          user_id.set(val.clone());
+        }
+        prefill_uid.set(Some(val));
+      }
+    }
+  });
 
   let do_grant = move |_| {
     if granting() {
@@ -149,7 +164,7 @@ pub fn AdminEntitlementsPage() -> Element {
               }
           }
 
-          MembershipSection {}
+          MembershipSection { initial_user_id: prefill_uid() }
 
           OrdersSection {}
       }
@@ -271,12 +286,21 @@ fn OrdersSection() -> Element {
 
 /// Pro 会员管理区块（授予/续期 + 列表 + 撤销）。
 #[component]
-fn MembershipSection() -> Element {
+fn MembershipSection(#[props(default)] initial_user_id: Option<String>) -> Element {
   let mut rows_res = use_resource(|| async move { list_memberships().await.unwrap_or_default() });
   let rows: Vec<MembershipAdminInfo> = rows_res.read().clone().unwrap_or_default();
   let loaded = rows_res.read().is_some();
 
   let mut user_id = use_signal(String::new);
+  let mut applied_prefill = use_signal(|| false);
+  use_effect(use_reactive!(|initial_user_id| {
+    if let Some(ref pre) = initial_user_id {
+      if !applied_prefill() && user_id().is_empty() {
+        user_id.set(pre.clone());
+        applied_prefill.set(true);
+      }
+    }
+  }));
   let mut days = use_signal(|| "30".to_string());
   let mut granting = use_signal(|| false);
   let mut msg = use_signal(String::new);

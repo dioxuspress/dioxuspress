@@ -579,8 +579,8 @@ pub async fn create_topic(input: NewTopicInput) -> Result<TopicSummary, ServerFn
     use sea_orm::{ActiveValue::Set, EntityTrait};
 
     validate_new_topic(&input).map_err(ServerFnError::new)?;
-    // S4：写路径用 verified 会话（DB 回查 token_version，支持即时吊销）
-    let user = app_core::session::require_session_verified().await?;
+    // S4 + 只读角色门禁：DB 回查 token_version、封禁状态与写权限（guest 只读不可发帖）
+    let user = app_core::session::require_active_writer().await?;
 
     // ── 审核：标题 + 正文一起评估（[M7] 先归一化 tag 再拼 ref_path） ──
     let normalized_tag = normalize_tag(&input.tag);
@@ -637,8 +637,8 @@ pub async fn post_reply(topic_id: i32, content: String) -> Result<PostedReply, S
     use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
 
     validate_new_reply(&content).map_err(ServerFnError::new)?;
-    // S4：写路径用 verified 会话（DB 回查 token_version，支持即时吊销）
-    let user = app_core::session::require_session_verified().await?;
+    // S4 + 只读角色门禁：DB 回查 token_version、封禁状态与写权限（guest 只读不可发帖）
+    let user = app_core::session::require_active_writer().await?;
 
     // ── 审核 ──
     let ref_path = format!("topic:{}", topic_id);

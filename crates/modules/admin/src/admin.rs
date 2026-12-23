@@ -1,10 +1,10 @@
 use crate::server::{
   admin_approve_moderation, admin_bulk_approve_moderation, admin_bulk_reject_moderation,
-  admin_delete_comment, admin_delete_reply, admin_delete_topic, admin_get_moderation_settings,
-  admin_list_comments, admin_list_moderation_queue, admin_list_replies, admin_list_topics,
-  admin_list_users, admin_overview, admin_reject_moderation, admin_set_moderation_settings,
-  admin_set_user_role, AdminCommentRow, AdminReplyRow, AdminTopicRow, AdminUserRow,
-  ModerationQueueRow, ADMIN_PAGE_SIZE,
+  admin_delete_comment, admin_delete_reply, admin_delete_topic, admin_force_logout,
+  admin_get_moderation_settings, admin_list_comments, admin_list_moderation_queue,
+  admin_list_replies, admin_list_topics, admin_list_users, admin_overview, admin_reject_moderation,
+  admin_set_moderation_settings, admin_set_user_ban, admin_set_user_role, AdminCommentRow,
+  AdminReplyRow, AdminTopicRow, AdminUserRow, ModerationQueueRow, ADMIN_PAGE_SIZE,
 };
 use app_core::session::{SessionUser, ALL_ROLES};
 use app_core::settings::{LlmFailureAction, ModerationSettings, ModerationThresholdsConfig};
@@ -31,6 +31,14 @@ pub fn is_current_user_admin() -> bool {
   use_session_user_ctx()
     .map(|s| s.read().as_ref().map(|u| u.is_admin()).unwrap_or(false))
     .unwrap_or(false)
+}
+
+fn current_user_id() -> Option<i32> {
+  use_session_user_ctx().and_then(|s| s.read().as_ref().map(|u| u.id))
+}
+
+fn has_course_module() -> bool {
+  app_core::engines::module::default_module_specs().iter().any(|s| s.id == "course")
 }
 
 // =============================================================
@@ -120,7 +128,7 @@ fn Loading() -> Element {
 // =============================================================
 
 #[component]
-pub fn AdminDashboardPage() -> Element {
+pub fn AdminDashboardPage(#[props(default)] children: Element) -> Element {
   if !is_current_user_admin() {
     return rsx! { ForbiddenPanel {} };
   }
@@ -133,29 +141,68 @@ pub fn AdminDashboardPage() -> Element {
 
   rsx! {
       AdminShell { active: "dashboard".to_string(),
-          h1 { class: "text-2xl font-extrabold text-slate-900 dark:text-white mb-6", "概览" }
+          div { class: "flex items-center justify-between mb-6",
+              h1 { class: "text-2xl font-extrabold text-slate-900 dark:text-white", "概览" }
+              span { class: "text-xs text-slate-500 dark:text-slate-400", "实时数据库统计" }
+          }
 
           match overview {
               None => rsx! { Loading {} },
               Some(data) => rsx! {
-                  div { class: "grid grid-cols-2 md:grid-cols-3 gap-4 mb-8",
-                      StatCard { label: "用户".to_string(), value: data.user_count, icon: "👥".to_string() }
-                      StatCard { label: "管理员".to_string(), value: data.admin_count, icon: "🛡️".to_string() }
-                      StatCard { label: "评论".to_string(), value: data.comment_count, icon: "💬".to_string() }
-                      StatCard { label: "话题".to_string(), value: data.topic_count, icon: "📌".to_string() }
-                      StatCard { label: "回复".to_string(), value: data.reply_count, icon: "↪️".to_string() }
-                      StatCard { label: "标注".to_string(), value: data.annotation_count, icon: "✏️".to_string() }
-                  }
-
-                  div { class: "rounded-xl border border-slate-200 dark:border-slate-800 p-6 bg-white dark:bg-slate-900/40",
-                      h2 { class: "text-lg font-bold text-slate-900 dark:text-white mb-2", "下一步" }
-                      ul { class: "list-disc pl-5 text-sm text-slate-600 dark:text-slate-400 space-y-1",
-                          li { "用户页:调整角色" }
-                          li { "评论页:删除违规评论" }
-                          li { "话题页:管理论坛内容" }
-                          li { "审核页:复核被标记的内容" }
+                  div { class: "grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8",
+                      StatCard {
+                          label: "用户".to_string(),
+                          value: data.user_count,
+                          icon: "👥".to_string(),
+                          subtext: if data.new_users_7d > 0 { Some(format!("+{} 近7日", data.new_users_7d)) } else { None },
+                          href: Some("/admin/users".to_string()),
+                      }
+                      StatCard {
+                          label: "管理员".to_string(),
+                          value: data.admin_count,
+                          icon: "🛡️".to_string(),
+                          href: Some("/admin/users".to_string()),
+                      }
+                      StatCard {
+                          label: "已封禁".to_string(),
+                          value: data.banned_user_count,
+                          icon: "🚫".to_string(),
+                          highlight: data.banned_user_count > 0,
+                          href: Some("/admin/users".to_string()),
+                      }
+                      StatCard {
+                          label: "待复核审核".to_string(),
+                          value: data.moderation_pending_count,
+                          icon: "🚨".to_string(),
+                          highlight: data.moderation_pending_count > 0,
+                          href: Some("/admin/moderation".to_string()),
+                      }
+                      StatCard {
+                          label: "评论".to_string(),
+                          value: data.comment_count,
+                          icon: "💬".to_string(),
+                          href: Some("/admin/comments".to_string()),
+                      }
+                      StatCard {
+                          label: "话题".to_string(),
+                          value: data.topic_count,
+                          icon: "📌".to_string(),
+                          href: Some("/admin/topics".to_string()),
+                      }
+                      StatCard {
+                          label: "回复".to_string(),
+                          value: data.reply_count,
+                          icon: "↪️".to_string(),
+                          href: Some("/admin/topics".to_string()),
+                      }
+                      StatCard {
+                          label: "标注".to_string(),
+                          value: data.annotation_count,
+                          icon: "✏️".to_string(),
                       }
                   }
+
+                  {children}
               },
           }
       }
@@ -163,15 +210,46 @@ pub fn AdminDashboardPage() -> Element {
 }
 
 #[component]
-fn StatCard(label: String, value: i64, icon: String) -> Element {
-  rsx! {
-      div { class: "rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 p-5",
-          div { class: "flex items-center justify-between mb-2",
-              span { class: "text-xs uppercase tracking-wider text-slate-500 dark:text-slate-400", "{label}" }
-              span { class: "text-2xl", "{icon}" }
-          }
-          div { class: "text-3xl font-extrabold text-slate-900 dark:text-white", "{value}" }
+fn StatCard(
+  label: String,
+  value: i64,
+  icon: String,
+  #[props(default)] subtext: Option<String>,
+  #[props(default)] href: Option<String>,
+  #[props(default)] highlight: bool,
+) -> Element {
+  let card_cls = if highlight {
+    "block rounded-xl border border-amber-300 dark:border-amber-700/80 bg-amber-50/70 dark:bg-amber-950/30 p-5 transition-colors hover:border-amber-400"
+  } else if href.is_some() {
+    "block rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 p-5 transition-colors hover:border-primary/50"
+  } else {
+    "block rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 p-5"
+  };
+  let value_cls = if highlight {
+    "text-3xl font-extrabold tabular-nums text-amber-700 dark:text-amber-300"
+  } else {
+    "text-3xl font-extrabold tabular-nums text-slate-900 dark:text-white"
+  };
+  let inner = rsx! {
+      div { class: "flex items-center justify-between mb-2",
+          span { class: "text-xs uppercase tracking-wider text-slate-500 dark:text-slate-400", "{label}" }
+          span { class: "text-xl", "{icon}" }
       }
+      div { class: "flex items-baseline gap-2",
+          div { class: "{value_cls}", "{value}" }
+          if let Some(sub) = subtext {
+              span { class: "text-xs font-medium text-emerald-600 dark:text-emerald-400", "{sub}" }
+          }
+      }
+  };
+  if let Some(target) = href {
+    rsx! {
+        a { href: "{target}", class: "{card_cls}", {inner} }
+    }
+  } else {
+    rsx! {
+        div { class: "{card_cls}", {inner} }
+    }
   }
 }
 
@@ -185,25 +263,104 @@ pub fn AdminUsersPage() -> Element {
     return rsx! { ForbiddenPanel {} };
   }
 
+  let self_id = current_user_id();
+  let has_course = has_course_module();
+
   let mut page = use_signal(|| 0u32);
+  let mut search_draft = use_signal(String::new);
+  let mut applied_query = use_signal(String::new);
+  let mut role_filter = use_signal(|| "all".to_string());
+  let mut status_filter = use_signal(|| "all".to_string());
   let mut error = use_signal::<Option<String>>(|| None);
+  let mut notice = use_signal::<Option<String>>(|| None);
   let mut bump = use_signal(|| 0u32); // 用于触发数据刷新
 
   let res = use_resource(move || {
     let p = page();
+    let q = applied_query();
+    let r = role_filter();
+    let st = status_filter();
     let _ = bump();
-    async move { admin_list_users(Some(p)).await.ok() }
+    async move {
+      let q_opt = (!q.trim().is_empty()).then_some(q);
+      let r_opt = (r != "all").then_some(r);
+      let st_opt = (st != "all").then_some(st);
+      admin_list_users(Some(p), q_opt, r_opt, st_opt).await.ok()
+    }
   });
   let data = res.read().as_ref().cloned().flatten();
 
   let total = data.as_ref().map(|d| d.total).unwrap_or(0);
   let total_pages = compute_total_pages(total, ADMIN_PAGE_SIZE);
+  let has_active_filter =
+    !applied_query().trim().is_empty() || role_filter() != "all" || status_filter() != "all";
 
   rsx! {
       AdminShell { active: "users".to_string(),
           div { class: "flex items-center justify-between mb-6",
               h1 { class: "text-2xl font-extrabold text-slate-900 dark:text-white", "用户" }
               span { class: "text-sm text-slate-500", "共 {total} 个用户" }
+          }
+
+          // 搜索与筛选栏
+          form {
+              class: "mb-5 flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center",
+              onsubmit: move |e| {
+                  e.prevent_default();
+                  applied_query.set(search_draft().trim().to_string());
+                  page.set(0);
+              },
+              Input {
+                  class: "flex-1",
+                  placeholder: "搜索昵称或 #ID（如 12 或 alice）",
+                  value: search_draft(),
+                  on_value_change: move |v: String| search_draft.set(v),
+              }
+              NativeSelect {
+                  class: "sm:w-32",
+                  "aria-label": "按角色筛选",
+                  on_value_change: move |v: String| {
+                      role_filter.set(v);
+                      page.set(0);
+                  },
+                  NativeSelectOption { value: "all", selected: role_filter() == "all", "全部角色" }
+                  for r in ALL_ROLES.iter() {
+                      NativeSelectOption { value: r.to_string(), selected: role_filter() == *r, "{r}" }
+                  }
+              }
+              NativeSelect {
+                  class: "sm:w-32",
+                  "aria-label": "按状态筛选",
+                  on_value_change: move |v: String| {
+                      status_filter.set(v);
+                      page.set(0);
+                  },
+                  NativeSelectOption { value: "all", selected: status_filter() == "all", "全部状态" }
+                  NativeSelectOption { value: "active", selected: status_filter() == "active", "正常" }
+                  NativeSelectOption { value: "banned", selected: status_filter() == "banned", "已封禁" }
+              }
+              Button { r#type: "submit", size: ButtonSize::Sm, "搜索" }
+              if has_active_filter {
+                  Button {
+                      r#type: "button",
+                      variant: ButtonVariant::Ghost,
+                      size: ButtonSize::Sm,
+                      onclick: move |_| {
+                          search_draft.set(String::new());
+                          applied_query.set(String::new());
+                          role_filter.set("all".to_string());
+                          status_filter.set("all".to_string());
+                          page.set(0);
+                      },
+                      "重置"
+                  }
+              }
+          }
+
+          if let Some(msg) = notice() {
+              div { class: "mb-4 px-4 py-2 bg-emerald-50 dark:bg-emerald-950/30 text-sm text-emerald-700 dark:text-emerald-300 rounded-lg",
+                  "{msg}"
+              }
           }
 
           if let Some(err) = error() {
@@ -215,7 +372,7 @@ pub fn AdminUsersPage() -> Element {
           match data {
               None => rsx! { Loading {} },
               Some(p) if p.items.is_empty() => rsx! {
-                  div { class: "py-16 text-center text-slate-500", "没有用户" }
+                  div { class: "py-16 text-center text-slate-500", "没有匹配的用户" }
               },
               Some(p) => rsx! {
                   div { class: "rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 overflow-hidden",
@@ -224,13 +381,19 @@ pub fn AdminUsersPage() -> Element {
                               UserRow {
                                   key: "{u.id}",
                                   user: u.clone(),
-                                  on_role_changed: move |msg: Result<(), String>| {
+                                  is_self: self_id == Some(u.id),
+                                  has_course,
+                                  on_action_done: move |msg: Result<String, String>| {
                                       match msg {
-                                          Ok(()) => {
+                                          Ok(ok_msg) => {
                                               error.set(None);
+                                              notice.set(Some(ok_msg));
                                               bump.with_mut(|n| *n = n.wrapping_add(1));
                                           }
-                                          Err(e) => error.set(Some(e)),
+                                          Err(e) => {
+                                              notice.set(None);
+                                              error.set(Some(e));
+                                          }
                                       }
                                   }
                               }
@@ -245,60 +408,215 @@ pub fn AdminUsersPage() -> Element {
 }
 
 #[component]
-fn UserRow(user: AdminUserRow, on_role_changed: EventHandler<Result<(), String>>) -> Element {
+fn UserRow(
+  user: AdminUserRow,
+  is_self: bool,
+  has_course: bool,
+  on_action_done: EventHandler<Result<String, String>>,
+) -> Element {
   let mut submitting = use_signal(|| false);
+  let mut ban_reason_draft = use_signal(String::new);
   let user_id = user.id;
+  let is_banned = user.banned_at.is_some();
+  let density = use_density();
 
   rsx! {
-      div { class: "flex items-center gap-4 px-5 py-3",
-          // Avatar
-          div { class: "flex-none",
-              if let Some(ref a) = user.avatar_url {
-                  img { src: "{a}", class: "w-10 h-10 rounded-full object-cover", alt: "{user.nickname}" }
-              } else {
-                  div { class: "w-10 h-10 rounded-full bg-primary text-primary-foreground flex items-center justify-center font-bold",
-                      "{user.nickname.chars().next().unwrap_or('U')}"
+      div { class: "flex flex-col md:flex-row md:items-center gap-3 md:gap-4 px-5 py-3.5",
+          // Avatar + Info
+          div { class: "flex items-center gap-3.5 flex-1 min-w-0",
+              div { class: "flex-none",
+                  if let Some(ref a) = user.avatar_url {
+                      img { src: "{a}", class: "w-10 h-10 rounded-full object-cover", alt: "{user.nickname}" }
+                  } else {
+                      div { class: "w-10 h-10 rounded-full bg-primary text-primary-foreground flex items-center justify-center font-bold",
+                          "{user.nickname.chars().next().unwrap_or('U')}"
+                      }
                   }
               }
-          }
-          // Info
-          div { class: "flex-1 min-w-0",
-              div { class: "flex items-center gap-2 mb-0.5",
-                  span { class: "font-semibold text-slate-900 dark:text-white", "{user.nickname}" }
-                  span { class: "text-xs text-slate-400", "#{user.id}" }
-              }
-              div { class: "text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2 flex-wrap",
-                  span { "{user.created_at}" }
-                  if !user.providers.is_empty() {
-                      span { "·" }
-                      for p in user.providers.iter() {
-                          Badge { variant: BadgeVariant::Secondary, class: "uppercase tracking-wide font-medium",
-                              "{p}"
+              div { class: "flex-1 min-w-0",
+                  div { class: "flex items-center gap-2 mb-0.5 flex-wrap",
+                      span { class: "font-semibold text-slate-900 dark:text-white truncate", "{user.nickname}" }
+                      span { class: "text-xs text-slate-400 font-mono", "#{user.id}" }
+                      if is_self {
+                          Badge { variant: BadgeVariant::Info, style: BadgeStyle::Soft, "当前账号" }
+                      }
+                      if is_banned {
+                          Badge { variant: BadgeVariant::Destructive, style: BadgeStyle::Soft, "已封禁" }
+                      } else if user.role == "guest" {
+                          Badge { variant: BadgeVariant::Outline, "只读" }
+                      }
+                  }
+                  div { class: "text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2 flex-wrap",
+                      span { "{user.created_at}" }
+                      if !user.providers.is_empty() {
+                          span { "·" }
+                          for p in user.providers.iter() {
+                              Badge { variant: BadgeVariant::Secondary, class: "uppercase tracking-wide font-medium",
+                                  "{p}"
+                              }
+                          }
+                      }
+                  }
+                  if let Some(ref at) = user.banned_at {
+                      div { class: "mt-1 text-xs text-red-600 dark:text-red-400",
+                          "封禁于 {at}"
+                          if let Some(ref reason) = user.ban_reason {
+                              " · 原因：{reason}"
                           }
                       }
                   }
               }
           }
-          // Role select
-          div { class: "shrink-0",
+
+          // Actions
+          div { class: "shrink-0 flex items-center gap-2 flex-wrap",
               NativeSelect {
                   class: "w-auto",
                   disabled: submitting(),
                   "aria-label": "角色",
                   on_value_change: move |new_role: String| {
-                      let on_role_changed = on_role_changed;
+                      let on_action_done = on_action_done;
                       spawn(async move {
                           submitting.set(true);
-                          let res = admin_set_user_role(user_id, new_role).await;
+                          let res = admin_set_user_role(user_id, new_role.clone()).await;
                           match res {
-                              Ok(_) => on_role_changed.call(Ok(())),
-                              Err(e) => on_role_changed.call(Err(format!("更新失败: {}", e))),
+                              Ok(_) => on_action_done.call(Ok(format!("已将用户 #{user_id} 角色更新为 {new_role}"))),
+                              Err(e) => on_action_done.call(Err(format!("更新失败: {}", e))),
                           }
                           submitting.set(false);
                       });
                   },
                   for r in ALL_ROLES.iter() {
                       NativeSelectOption { value: r.to_string(), selected: user.role == *r, "{r}" }
+                  }
+              }
+
+              if has_course {
+                  a {
+                      href: "/admin/entitlements?user_id={user.id}",
+                      class: button_class(ButtonVariant::Outline, ButtonSize::Sm, density, ""),
+                      "权益"
+                  }
+              }
+
+              // Force logout
+              AlertDialog {
+                  AlertDialogTrigger {
+                      class: button_class(ButtonVariant::Outline, ButtonSize::Sm, density, ""),
+                      disabled: submitting(),
+                      "下线"
+                  }
+                  AlertDialogOverlay {}
+                  AlertDialogContent {
+                      AlertDialogHeader {
+                          AlertDialogTitle { "强制下线用户 #{user.id}？" }
+                          AlertDialogDescription {
+                              "将立即递增「{user.nickname}」的会话版本号，所有设备上的旧登录态在写操作或管理操作时需重新登录。"
+                          }
+                      }
+                      AlertDialogFooter {
+                          AlertDialogCancel { "取消" }
+                          AlertDialogAction {
+                              onclick: move |_| {
+                                  let on_action_done = on_action_done;
+                                  spawn(async move {
+                                      submitting.set(true);
+                                      match admin_force_logout(user_id).await {
+                                          Ok(()) => on_action_done.call(Ok(format!("已强制下线用户 #{user_id}"))),
+                                          Err(e) => on_action_done.call(Err(format!("操作失败: {}", e))),
+                                      }
+                                      submitting.set(false);
+                                  });
+                              },
+                              "确认下线"
+                          }
+                      }
+                  }
+              }
+
+              // Ban / Unban
+              if is_banned {
+                  AlertDialog {
+                      AlertDialogTrigger {
+                          class: button_class(ButtonVariant::Outline, ButtonSize::Sm, density, "text-emerald-700 dark:text-emerald-400"),
+                          disabled: submitting(),
+                          "解封"
+                      }
+                      AlertDialogOverlay {}
+                      AlertDialogContent {
+                          AlertDialogHeader {
+                              AlertDialogTitle { "解封用户 #{user.id}？" }
+                              AlertDialogDescription {
+                                  "解封后「{user.nickname}」将恢复原角色（{user.role}），可重新通过 OAuth 登录。"
+                              }
+                          }
+                          AlertDialogFooter {
+                              AlertDialogCancel { "取消" }
+                              AlertDialogAction {
+                                  onclick: move |_| {
+                                      let on_action_done = on_action_done;
+                                      spawn(async move {
+                                          submitting.set(true);
+                                          match admin_set_user_ban(user_id, false, None).await {
+                                              Ok(_) => on_action_done.call(Ok(format!("已解封用户 #{user_id}"))),
+                                              Err(e) => on_action_done.call(Err(format!("解封失败: {}", e))),
+                                          }
+                                          submitting.set(false);
+                                      });
+                                  },
+                                  "确认解封"
+                              }
+                          }
+                      }
+                  }
+              } else {
+                  AlertDialog {
+                      AlertDialogTrigger {
+                          class: button_class(ButtonVariant::Ghost, ButtonSize::Sm, density, "text-destructive hover:bg-destructive/10"),
+                          disabled: submitting() || is_self,
+                          "封禁"
+                      }
+                      AlertDialogOverlay {}
+                      AlertDialogContent {
+                          AlertDialogHeader {
+                              AlertDialogTitle { "封禁用户 #{user.id}？" }
+                              AlertDialogDescription {
+                                  "封禁后「{user.nickname}」的现有登录态将立即在写路径失效，且无法重新登录。解封时自动恢复原角色。"
+                              }
+                          }
+                          div { class: "py-2",
+                              Input {
+                                  placeholder: "封禁原因（可选，最多 255 字）",
+                                  value: ban_reason_draft(),
+                                  on_value_change: move |v: String| ban_reason_draft.set(v),
+                              }
+                          }
+                          AlertDialogFooter {
+                              AlertDialogCancel { "取消" }
+                              AlertDialogAction {
+                                  variant: AlertDialogActionVariant::Destructive,
+                                  onclick: move |_| {
+                                      let on_action_done = on_action_done;
+                                      let reason = {
+                                          let r = ban_reason_draft().trim().to_string();
+                                          (!r.is_empty()).then_some(r)
+                                      };
+                                      spawn(async move {
+                                          submitting.set(true);
+                                          match admin_set_user_ban(user_id, true, reason).await {
+                                              Ok(_) => {
+                                                  ban_reason_draft.set(String::new());
+                                                  on_action_done.call(Ok(format!("已封禁用户 #{user_id}")));
+                                              }
+                                              Err(e) => on_action_done.call(Err(format!("封禁失败: {}", e))),
+                                          }
+                                          submitting.set(false);
+                                      });
+                                  },
+                                  "确认封禁"
+                              }
+                          }
+                      }
                   }
               }
           }

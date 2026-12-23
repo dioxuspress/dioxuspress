@@ -19,6 +19,12 @@ pub struct AdminOverview {
   pub annotation_count: i64,
   /// Phase 4.5：待复核的审核队列数量
   pub moderation_pending_count: i64,
+  /// 已封禁账号数
+  #[serde(default)]
+  pub banned_user_count: i64,
+  /// 近 7 天新注册用户数
+  #[serde(default)]
+  pub new_users_7d: i64,
 }
 
 /// 审核队列单行
@@ -45,7 +51,7 @@ pub struct ModerationQueueRow {
   pub user_history_rejected: i64,
 }
 
-/// 用户行（管理视角包含 role / 创建时间 / 绑定 provider）
+/// 用户行（管理视角包含 role / 封禁状态 / 创建时间 / 绑定 provider）
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AdminUserRow {
   pub id: i32,
@@ -54,6 +60,10 @@ pub struct AdminUserRow {
   pub role: String,
   pub providers: Vec<String>,
   pub created_at: String,
+  #[serde(default)]
+  pub banned_at: Option<String>,
+  #[serde(default)]
+  pub ban_reason: Option<String>,
 }
 
 /// 评论行
@@ -138,6 +148,86 @@ pub fn check_self_role_change(
   Ok(())
 }
 
+/// 防止管理员封禁自己或封禁全站最后一名活跃管理员。
+pub fn check_ban_target(
+  target_user_id: i32,
+  operator_user_id: i32,
+  target_is_admin: bool,
+  other_active_admin_count: i64,
+) -> Result<(), String> {
+  if target_user_id == operator_user_id {
+    return Err("不能封禁当前登录的自己".to_string());
+  }
+  if target_is_admin && other_active_admin_count == 0 {
+    return Err("不能封禁最后一名活跃管理员".to_string());
+  }
+  Ok(())
+}
+
+/// 清洗封禁原因：去首尾空白、空串归一化为 `None`，并按字符截断至 255 字符（对齐 `VARCHAR(255)`）。
+pub fn sanitize_ban_reason(raw: Option<&str>) -> Option<String> {
+  let trimmed = raw?.trim();
+  if trimmed.is_empty() {
+    return None;
+  }
+  Some(trimmed.chars().take(255).collect())
+}
+
+/// 规范化后的用户列表筛选条件（纯逻辑，供 DB 查询与单测共用）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UserListFilter {
+  pub query_lower: Option<String>,
+  pub user_id: Option<i32>,
+  pub role: Option<String>,
+  pub banned: Option<bool>,
+}
+
+/// 解析用户管理页的搜索词、角色筛选与状态筛选。
+///
+/// - `query` 支持 `#123` / `123`（同时匹配该 ID 与包含该子串的昵称）以及普通昵称子串；
+/// - `role` 仅接受已知角色（`admin` / `member` / `guest`），其余值（含 `"all"`）视为不筛；
+/// - `status` 仅接受 `"active"`（未封禁）与 `"banned"`（已封禁），其余视为全部。
+pub fn parse_user_list_filter(
+  query: Option<&str>,
+  role: Option<&str>,
+  status: Option<&str>,
+) -> UserListFilter {
+  let trimmed_q = query.map(str::trim).filter(|s| !s.is_empty());
+  let (query_lower, user_id) = match trimmed_q {
+    Some(raw) => {
+      let id_candidate = raw.strip_prefix('#').unwrap_or(raw);
+      let parsed_id = id_candidate.parse::<i32>().ok().filter(|id| *id > 0);
+      let needle =
+        if raw.starts_with('#') && parsed_id.is_some() { None } else { Some(raw.to_lowercase()) };
+      (needle, parsed_id)
+    }
+    None => (None, None),
+  };
+
+  let role_filter =
+    role.map(str::trim).filter(|r| is_known_role(r)).map(std::string::ToString::to_string);
+
+  let banned = match status.map(str::trim) {
+    Some("banned") => Some(true),
+    Some("active") => Some(false),
+    _ => None,
+  };
+
+  UserListFilter { query_lower, user_id, role: role_filter, banned }
+}
+
+/// 转义 SQL `LIKE` 通配符（`\` / `%` / `_`），配合前缀/后缀 `%` 做安全子串匹配。
+pub fn escape_like_pattern(raw: &str) -> String {
+  let mut out = String::with_capacity(raw.len());
+  for ch in raw.chars() {
+    if matches!(ch, '\\' | '%' | '_') {
+      out.push('\\');
+    }
+    out.push(ch);
+  }
+  out
+}
+
 // =============================================================
 // Server-only helpers
 // =============================================================
@@ -169,7 +259,9 @@ pub async fn admin_overview() -> Result<AdminOverview, ServerFnError> {
     let _ = require_admin().await?;
     let db = open_db().await?;
 
-    // Phase 8.4：7 个 COUNT 各自独立 → `tokio::try_join!` 并行发起，总耗时
+    let cutoff_7d = (chrono::Utc::now() - chrono::Duration::days(7)).fixed_offset();
+
+    // Phase 8.4：9 个 COUNT 各自独立 → `tokio::try_join!` 并行发起，总耗时
     // ≈ max(单查耗时) 而非 sum；admin dashboard 在 10K 行规模下从 ~700ms 降到 ~150ms。
     let (
       user_count,
@@ -179,6 +271,8 @@ pub async fn admin_overview() -> Result<AdminOverview, ServerFnError> {
       reply_count,
       annotation_count,
       moderation_pending_count,
+      banned_user_count,
+      new_users_7d,
     ) = tokio::try_join!(
       user_entity::Entity::find().count(&db),
       user_entity::Entity::find().filter(user_entity::Column::Role.eq(ROLE_ADMIN)).count(&db),
@@ -189,6 +283,8 @@ pub async fn admin_overview() -> Result<AdminOverview, ServerFnError> {
       moderation_queue::Entity::find()
         .filter(moderation_queue::Column::Status.eq("pending"))
         .count(&db),
+      user_entity::Entity::find().filter(user_entity::Column::BannedAt.is_not_null()).count(&db),
+      user_entity::Entity::find().filter(user_entity::Column::CreatedAt.gte(cutoff_7d)).count(&db),
     )
     .map_err(|e| ServerFnError::new(e.to_string()))?;
 
@@ -200,6 +296,8 @@ pub async fn admin_overview() -> Result<AdminOverview, ServerFnError> {
       reply_count: reply_count as i64,
       annotation_count: annotation_count as i64,
       moderation_pending_count: moderation_pending_count as i64,
+      banned_user_count: banned_user_count as i64,
+      new_users_7d: new_users_7d as i64,
     })
   }
   #[cfg(not(feature = "server"))]
@@ -209,20 +307,48 @@ pub async fn admin_overview() -> Result<AdminOverview, ServerFnError> {
 }
 
 #[post("/api/admin/users/list")]
-pub async fn admin_list_users(page: Option<u32>) -> Result<AdminPage<AdminUserRow>, ServerFnError> {
+pub async fn admin_list_users(
+  page: Option<u32>,
+  query: Option<String>,
+  role: Option<String>,
+  status: Option<String>,
+) -> Result<AdminPage<AdminUserRow>, ServerFnError> {
   #[cfg(feature = "server")]
   {
     use app_core::entities::{user as user_entity, user_identity};
     use app_core::session::require_admin;
-    use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder};
+    use sea_orm::sea_query::{Expr, Func};
+    use sea_orm::{ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder};
 
     let _ = require_admin().await?;
     let db = open_db().await?;
     let page = clamp_page(page);
+    let filter = parse_user_list_filter(query.as_deref(), role.as_deref(), status.as_deref());
 
-    let pager = user_entity::Entity::find()
-      .order_by_desc(user_entity::Column::CreatedAt)
-      .paginate(&db, ADMIN_PAGE_SIZE as u64);
+    let mut select = user_entity::Entity::find();
+    if let Some(ref r) = filter.role {
+      select = select.filter(user_entity::Column::Role.eq(r.clone()));
+    }
+    match filter.banned {
+      Some(true) => select = select.filter(user_entity::Column::BannedAt.is_not_null()),
+      Some(false) => select = select.filter(user_entity::Column::BannedAt.is_null()),
+      None => {}
+    }
+    if filter.query_lower.is_some() || filter.user_id.is_some() {
+      let mut cond = Condition::any();
+      if let Some(ref q_lower) = filter.query_lower {
+        let pattern = format!("%{}%", escape_like_pattern(q_lower));
+        cond =
+          cond.add(Expr::expr(Func::lower(Expr::col(user_entity::Column::Nickname))).like(pattern));
+      }
+      if let Some(uid) = filter.user_id {
+        cond = cond.add(user_entity::Column::Id.eq(uid));
+      }
+      select = select.filter(cond);
+    }
+
+    let pager =
+      select.order_by_desc(user_entity::Column::CreatedAt).paginate(&db, ADMIN_PAGE_SIZE as u64);
     let total = pager.num_items().await.map_err(|e| ServerFnError::new(e.to_string()))? as i64;
     let rows =
       pager.fetch_page(page as u64).await.map_err(|e| ServerFnError::new(e.to_string()))?;
@@ -255,6 +381,8 @@ pub async fn admin_list_users(page: Option<u32>) -> Result<AdminPage<AdminUserRo
           role: u.role,
           providers,
           created_at: fmt_dt(u.created_at),
+          banned_at: u.banned_at.map(fmt_dt),
+          ban_reason: u.ban_reason,
         }
       })
       .collect();
@@ -263,7 +391,7 @@ pub async fn admin_list_users(page: Option<u32>) -> Result<AdminPage<AdminUserRo
   }
   #[cfg(not(feature = "server"))]
   {
-    let _ = page;
+    let _ = (page, query, role, status);
     Ok(AdminPage::default())
   }
 }
@@ -291,10 +419,11 @@ pub async fn admin_set_user_role(
       .map_err(|e| ServerFnError::new(e.to_string()))?
       .ok_or_else(|| ServerFnError::new("用户不存在".to_string()))?;
 
-    // 自我降权保护：如果目标 == 自己 且要把自己踢出 admin → 必须有其他 admin
+    // 自我降权保护：如果目标 == 自己 且要把自己踢出 admin → 必须有其他活跃（未封禁）admin
     let other_admin_count = user_entity::Entity::find()
       .filter(user_entity::Column::Role.eq(ROLE_ADMIN))
       .filter(user_entity::Column::Id.ne(operator.id))
+      .filter(user_entity::Column::BannedAt.is_null())
       .count(&db)
       .await
       .map_err(|e| ServerFnError::new(e.to_string()))? as i64;
@@ -322,11 +451,122 @@ pub async fn admin_set_user_role(
       role: updated.role,
       providers: vec![],
       created_at: fmt_dt(updated.created_at),
+      banned_at: updated.banned_at.map(fmt_dt),
+      ban_reason: updated.ban_reason,
     })
   }
   #[cfg(not(feature = "server"))]
   {
     let _ = (user_id, role);
+    Err(ServerFnError::new("server only".to_string()))
+  }
+}
+
+/// 封禁或解封用户。封禁时同步递增 `token_version` 立即吊销该用户所有旧 JWT；
+/// 解封时保留原有 `role`（`admin` / `member` / `guest`）不丢失。
+#[post("/api/admin/users/set-ban")]
+pub async fn admin_set_user_ban(
+  user_id: i32,
+  banned: bool,
+  reason: Option<String>,
+) -> Result<AdminUserRow, ServerFnError> {
+  #[cfg(feature = "server")]
+  {
+    use app_core::entities::user as user_entity;
+    use app_core::session::require_admin;
+    use chrono::Utc;
+    use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+
+    let operator = require_admin().await?;
+    let db = open_db().await?;
+
+    let target = user_entity::Entity::find_by_id(user_id)
+      .one(&db)
+      .await
+      .map_err(|e| ServerFnError::new(e.to_string()))?
+      .ok_or_else(|| ServerFnError::new("用户不存在".to_string()))?;
+
+    let now = Utc::now().fixed_offset();
+    let mut am: user_entity::ActiveModel = target.clone().into();
+    if banned {
+      let other_active_admin_count = user_entity::Entity::find()
+        .filter(user_entity::Column::Role.eq(ROLE_ADMIN))
+        .filter(user_entity::Column::Id.ne(target.id))
+        .filter(user_entity::Column::BannedAt.is_null())
+        .count(&db)
+        .await
+        .map_err(|e| ServerFnError::new(e.to_string()))?
+        as i64;
+      check_ban_target(target.id, operator.id, target.role == ROLE_ADMIN, other_active_admin_count)
+        .map_err(ServerFnError::new)?;
+      am.banned_at = Set(Some(now));
+      am.ban_reason = Set(sanitize_ban_reason(reason.as_deref()));
+      am.token_version = Set(target.token_version + 1);
+    } else {
+      am.banned_at = Set(None);
+      am.ban_reason = Set(None);
+    }
+    am.updated_at = Set(now);
+    let updated = user_entity::Entity::update(am)
+      .exec(&db)
+      .await
+      .map_err(|e| ServerFnError::new(e.to_string()))?;
+
+    tracing::info!(
+      operator_id = operator.id,
+      target_user_id = updated.id,
+      banned,
+      "admin: user ban status updated"
+    );
+
+    Ok(AdminUserRow {
+      id: updated.id,
+      nickname: updated.nickname,
+      avatar_url: updated.avatar_url,
+      role: updated.role,
+      providers: vec![],
+      created_at: fmt_dt(updated.created_at),
+      banned_at: updated.banned_at.map(fmt_dt),
+      ban_reason: updated.ban_reason,
+    })
+  }
+  #[cfg(not(feature = "server"))]
+  {
+    let _ = (user_id, banned, reason);
+    Err(ServerFnError::new("server only".to_string()))
+  }
+}
+
+/// 强制指定用户下线：递增 `users.token_version`，所有写路径与 admin 路径旧 JWT 即刻失效。
+#[post("/api/admin/users/force-logout")]
+pub async fn admin_force_logout(user_id: i32) -> Result<(), ServerFnError> {
+  #[cfg(feature = "server")]
+  {
+    use app_core::entities::user as user_entity;
+    use app_core::session::{bump_token_version, require_admin};
+    use sea_orm::EntityTrait;
+
+    let operator = require_admin().await?;
+    let db = open_db().await?;
+    let exists = user_entity::Entity::find_by_id(user_id)
+      .one(&db)
+      .await
+      .map_err(|e| ServerFnError::new(e.to_string()))?
+      .is_some();
+    if !exists {
+      return Err(ServerFnError::new("用户不存在".to_string()));
+    }
+    bump_token_version(&db, user_id).await.map_err(|e| ServerFnError::new(e.to_string()))?;
+    tracing::info!(
+      operator_id = operator.id,
+      target_user_id = user_id,
+      "admin: user forced logout via token_version bump"
+    );
+    Ok(())
+  }
+  #[cfg(not(feature = "server"))]
+  {
+    let _ = user_id;
     Err(ServerFnError::new("server only".to_string()))
   }
 }
@@ -1260,6 +1500,56 @@ mod tests {
   fn check_self_role_change_allows_with_other_admins() {
     assert!(check_self_role_change(1, 1, "member", 1).is_ok());
     assert!(check_self_role_change(1, 1, "guest", 5).is_ok());
+  }
+
+  #[test]
+  fn check_ban_target_blocks_self_and_last_admin() {
+    assert!(check_ban_target(1, 1, true, 2).is_err());
+    assert!(check_ban_target(1, 1, false, 2).is_err());
+    assert!(check_ban_target(2, 1, true, 0).is_err());
+    assert!(check_ban_target(2, 1, true, 1).is_ok());
+    assert!(check_ban_target(2, 1, false, 0).is_ok());
+  }
+
+  #[test]
+  fn sanitize_ban_reason_trims_and_truncates() {
+    assert_eq!(sanitize_ban_reason(None), None);
+    assert_eq!(sanitize_ban_reason(Some("   ")), None);
+    assert_eq!(sanitize_ban_reason(Some("  spam bot  ")), Some("spam bot".to_string()));
+    let long = "测".repeat(300);
+    let sanitized = sanitize_ban_reason(Some(&long)).expect("non-empty");
+    assert_eq!(sanitized.chars().count(), 255);
+  }
+
+  #[test]
+  fn parse_user_list_filter_handles_id_hash_nickname_role_and_status() {
+    let f_hash = parse_user_list_filter(Some(" #42 "), Some("admin"), Some("banned"));
+    assert_eq!(f_hash.user_id, Some(42));
+    assert_eq!(f_hash.query_lower, None);
+    assert_eq!(f_hash.role.as_deref(), Some("admin"));
+    assert_eq!(f_hash.banned, Some(true));
+
+    let f_num = parse_user_list_filter(Some("42"), Some("all"), Some("active"));
+    assert_eq!(f_num.user_id, Some(42));
+    assert_eq!(f_num.query_lower.as_deref(), Some("42"));
+    assert_eq!(f_num.role, None);
+    assert_eq!(f_num.banned, Some(false));
+
+    let f_name = parse_user_list_filter(Some("Alice_Dev"), Some("unknown"), Some("all"));
+    assert_eq!(f_name.user_id, None);
+    assert_eq!(f_name.query_lower.as_deref(), Some("alice_dev"));
+    assert_eq!(f_name.role, None);
+    assert_eq!(f_name.banned, None);
+
+    // Zero or negative ids should not trigger id filter
+    let f_neg = parse_user_list_filter(Some("#0"), None, None);
+    assert_eq!(f_neg.user_id, None);
+    assert_eq!(f_neg.query_lower.as_deref(), Some("#0"));
+  }
+
+  #[test]
+  fn escape_like_pattern_escapes_wildcards_and_backslash() {
+    assert_eq!(escape_like_pattern(r"a%b_c\d"), r"a\%b\_c\\d");
   }
 
   // ── Phase 308：moderation 配置校验 + 写回 ──

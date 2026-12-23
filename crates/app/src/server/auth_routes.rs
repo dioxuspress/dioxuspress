@@ -13,6 +13,15 @@ use axum::response::{IntoResponse, Redirect};
 use axum::routing::{get, post};
 use axum::Router;
 
+/// 将 OAuth 回调错误映射为安全的首页重定向错误码（避免透出内部细节，同时向封禁用户返回明确标识）。
+pub(crate) fn callback_error_query_code(err: &app_core::error::AppError) -> &'static str {
+  if err.client_message() == app_core::auth::ACCOUNT_BANNED_ERROR_CODE {
+    "account_banned"
+  } else {
+    "auth_failed"
+  }
+}
+
 /// 挂载 OAuth 路由。`cookie_is_secure` 由 BASE_URL 是否 https 决定。
 pub fn mount(router: Router, cookie_is_secure: bool) -> Router {
   router
@@ -95,7 +104,8 @@ pub fn mount(router: Router, cookie_is_secure: bool) -> Router {
             }
             Err(e) => {
               tracing::error!(error = %e, "auth callback failed");
-              attach_clear(Redirect::temporary("/?error=auth_failed").into_response())
+              let code = callback_error_query_code(&e);
+              attach_clear(Redirect::temporary(&format!("/?error={code}")).into_response())
             }
           }
         },
@@ -182,5 +192,13 @@ mod tests {
     let res = logout(Method::POST, Some("cross-site")).await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     assert!(!clears_session(&res));
+  }
+
+  #[test]
+  fn callback_error_maps_banned_account_distinctly() {
+    let banned = app_core::error::AppError::auth(app_core::auth::ACCOUNT_BANNED_ERROR_CODE);
+    assert_eq!(super::callback_error_query_code(&banned), "account_banned");
+    let generic = app_core::error::AppError::auth("token exchange failed");
+    assert_eq!(super::callback_error_query_code(&generic), "auth_failed");
   }
 }

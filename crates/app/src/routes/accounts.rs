@@ -37,9 +37,32 @@ pub fn MyTopics() -> Element {
   rsx! { ModuleGate { id: "forum".to_string(), MyTopicsPage {} } }
 }
 
+fn admin_commerce_panel() -> Element {
+  #[cfg(feature = "course")]
+  {
+    rsx! { crate::components::admin_commerce::AdminCommercePanel {} }
+  }
+  #[cfg(not(feature = "course"))]
+  {
+    rsx! {}
+  }
+}
+
+/// 可组合的后台概览页外壳：默认包含核心统计 +（`course` 开启时）付费与会员摘要，
+/// 宿主站点（如 `rustineverything-pro`）可通过 `children` 追加业务专属看板。
+#[component]
+pub fn AdminDashboardView(#[props(default)] children: Element) -> Element {
+  rsx! {
+      AdminDashboardPage {
+          {admin_commerce_panel()}
+          {children}
+      }
+  }
+}
+
 #[component]
 pub fn AdminDashboard() -> Element {
-  rsx! { AdminDashboardPage {} }
+  rsx! { AdminDashboardView {} }
 }
 
 #[component]
