@@ -39,9 +39,10 @@ impl ProductKind {
   }
 }
 
-/// 打赏档位（人民币分, 美分）：¥5 / 10 / 20 / 50，海外 $1 / 3 / 5 / 10（DL6）。
+/// 打赏档位（人民币分, 美分）：¥1 / 5 / 10 / 20 / 50，海外 $1 / 2 / 3 / 5 / 10（DL6）。
 /// 客户端只传档位序号，金额由服务端查表。
-pub const TIP_TIERS: [(i64, i64); 4] = [(500, 100), (1000, 300), (2000, 500), (5000, 1000)];
+pub const TIP_TIERS: [(i64, i64); 5] =
+  [(100, 100), (500, 200), (1000, 300), (2000, 500), (5000, 1000)];
 
 /// 档位的价格数据，交给 [`Pricing::quote`] 按网关与地区报价（与课程同一规则）。
 pub fn tip_pricing(tier: usize) -> Option<Pricing> {
@@ -78,8 +79,12 @@ mod tests {
       assert_eq!(p.quote("stripe", Region::Mainland), Ok(price(cny, "CNY")));
       assert_eq!(p.quote("stripe", Region::Overseas), Ok(price(usd, "USD")));
     }
-    assert_eq!(tip_pricing(1).unwrap().list_price(Region::Overseas).label(), "$3");
-    assert_eq!(tip_pricing(3).unwrap().list_price(Region::Mainland).label(), "¥50");
+    assert_eq!(tip_pricing(0).unwrap().list_price(Region::Mainland).label(), "¥1");
+    assert_eq!(tip_pricing(0).unwrap().list_price(Region::Overseas).label(), "$1");
+    assert_eq!(tip_pricing(1).unwrap().list_price(Region::Mainland).label(), "¥5");
+    assert_eq!(tip_pricing(1).unwrap().list_price(Region::Overseas).label(), "$2");
+    assert_eq!(tip_pricing(2).unwrap().list_price(Region::Overseas).label(), "$3");
+    assert_eq!(tip_pricing(4).unwrap().list_price(Region::Mainland).label(), "¥50");
     assert!(tip_pricing(TIP_TIERS.len()).is_none());
   }
 

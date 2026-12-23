@@ -345,12 +345,13 @@ fn TipForm(source: String, configured: Vec<String>) -> Element {
   let region = use_region();
   let methods = methods_for(region, &configured);
   let first_provider = methods.first().cloned();
+  // 默认选中第二档（¥5 / $2），兼顾低门槛与常见打赏金额。
   let mut tier = use_signal(|| 1u32);
   let item_class = move |i: u32| {
     if tier() == i {
-      "flex-1 border border-primary bg-primary/5 text-primary hover:bg-primary/10"
+      "flex-1 min-w-0 px-2 whitespace-nowrap border border-primary bg-primary/5 text-primary hover:bg-primary/10"
     } else {
-      "flex-1 border border-input"
+      "flex-1 min-w-0 px-2 whitespace-nowrap border border-input"
     }
   };
   // 档位在常量表内，取不到只可能是表被改空了；那样就不渲染表单。
@@ -360,7 +361,7 @@ fn TipForm(source: String, configured: Vec<String>) -> Element {
   rsx! {
       p { class: "text-sm text-slate-600 dark:text-slate-400 mb-3", "{t(lang, \"pay.tip.amount\")}" }
       ToggleGroup {
-          class: "flex w-full gap-2 mb-5",
+          class: "flex w-full gap-1.5 sm:gap-2 mb-5",
           "aria-label": t(lang, "pay.tip.amount"),
           value: tier().to_string(),
           on_value_change: move |v: String| if let Ok(i) = v.parse() { tier.set(i) },
