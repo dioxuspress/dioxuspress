@@ -126,7 +126,7 @@ pub async fn post_comment(
   {
     use app_core::db::get_or_init_pool;
     use app_core::entities::comment;
-    use app_core::session::require_session_verified;
+    use app_core::session::require_active_writer;
     use chrono::Utc;
     use module_moderation::{
       enqueue_if_flagged, evaluate_submission, external_image_urls, ModerationLabel,
@@ -134,8 +134,8 @@ pub async fn post_comment(
     use sdk::{ImageRef, ModerationSubmission};
     use sea_orm::{ActiveModelTrait, Set};
 
-    // S4：写路径用 verified 会话（DB 回查 token_version，支持即时吊销）
-    let session_user = require_session_verified().await?;
+    // S4 + 只读角色门禁：DB 回查 token_version、封禁状态与写权限（guest 只读不可评论）
+    let session_user = require_active_writer().await?;
     validate_blog_id(&blog_id).map_err(ServerFnError::new)?;
     validate_comment(&content).map_err(ServerFnError::new)?;
 

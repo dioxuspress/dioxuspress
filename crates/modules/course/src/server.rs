@@ -1341,18 +1341,10 @@ fn current_session_user() -> Option<app_core::session::SessionUser> {
   app_core::session::current_session_user()
 }
 
-/// 限制：仅 admin / member 可写进度与标注。
-///
-/// SEC-13：先回查 DB 的 token_version（角色变更会 bump 它），降级 / 删除的用户
-/// 旧 JWT 立即失效，再看 JWT 内角色。
+/// 限制：仅未封禁的 admin / member 可写进度与标注（guest 只读）。
 #[cfg(feature = "server")]
 async fn require_writer() -> Result<app_core::session::SessionUser, ServerFnError> {
-  let user = app_core::session::require_session_verified().await?;
-  if user.role == "admin" || user.role == "member" {
-    Ok(user)
-  } else {
-    Err(ServerFnError::new("当前角色无权执行该操作".to_string()))
-  }
+  app_core::session::require_active_writer().await
 }
 
 #[cfg(feature = "server")]
@@ -1726,6 +1718,294 @@ pub async fn revoke_membership(user_id: i32) -> Result<(), ServerFnError> {
   {
     let _ = user_id;
     Ok(())
+  }
+}
+
+// =============================================================
+// Admin 商业化 / 变现概览（供 /admin 首页聚合看板使用）
+// =============================================================
+
+/// 单个币种下的已支付净额与退款汇总（单位：最小货币单位，如分/美分）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct CurrencyRevenue {
+  pub currency: String,
+  pub paid_cents: i64,
+  pub refunded_cents: i64,
+  pub paid_count: i64,
+  pub refunded_count: i64,
+}
+
+/// 单日已支付订单与按币种实收汇总（近 14 日趋势条图）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct DailyOrderPoint {
+  /// `YYYY-MM-DD`（UTC）
+  pub day: String,
+  pub paid_count: i64,
+  pub cny_cents: i64,
+  pub usd_cents: i64,
+}
+
+/// `/admin` 商业化摘要（跨 `memberships` / `entitlements` / `orders` 表，不含明文订单流水）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct AdminCommerceOverview {
+  pub active_pro_members: i64,
+  pub total_pro_members: i64,
+  pub total_entitlements: i64,
+  pub purchased_entitlements: i64,
+  pub admin_granted_entitlements: i64,
+  pub payments_enabled: bool,
+  pub paid_order_count: i64,
+  pub pending_order_count: i64,
+  pub refunded_order_count: i64,
+  pub course_paid_count: i64,
+  pub tip_paid_count: i64,
+  pub revenue_by_currency: Vec<CurrencyRevenue>,
+  pub revenue_30d_by_currency: Vec<CurrencyRevenue>,
+  pub recent_daily: Vec<DailyOrderPoint>,
+}
+
+/// 精简订单指标行，供 `summarize_orders_for_dashboard` 纯函数聚合与单测复用。
+#[cfg(any(all(feature = "server", feature = "payments"), test))]
+#[derive(Debug, Clone)]
+pub(crate) struct OrderMetricRow {
+  pub status: String,
+  pub product_kind: String,
+  pub currency: String,
+  pub amount: i64,
+  pub created_at: chrono::DateTime<chrono::FixedOffset>,
+  pub paid_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+}
+
+#[cfg(any(all(feature = "server", feature = "payments"), test))]
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct OrderDashboardMetrics {
+  pub paid_order_count: i64,
+  pub pending_order_count: i64,
+  pub refunded_order_count: i64,
+  pub course_paid_count: i64,
+  pub tip_paid_count: i64,
+  pub revenue_by_currency: Vec<CurrencyRevenue>,
+  pub revenue_30d_by_currency: Vec<CurrencyRevenue>,
+  pub recent_daily: Vec<DailyOrderPoint>,
+}
+
+#[cfg(any(all(feature = "server", feature = "payments"), test))]
+fn currency_sort_rank(currency: &str) -> (u8, &str) {
+  match currency {
+    "CNY" => (0, currency),
+    "USD" => (1, currency),
+    _ => (2, currency),
+  }
+}
+
+#[cfg(any(all(feature = "server", feature = "payments"), test))]
+pub(crate) fn summarize_orders_for_dashboard(
+  rows: &[OrderMetricRow],
+  cutoff_30d: chrono::DateTime<chrono::FixedOffset>,
+  today: chrono::NaiveDate,
+) -> OrderDashboardMetrics {
+  use std::collections::BTreeMap;
+
+  let mut paid_order_count = 0_i64;
+  let mut pending_order_count = 0_i64;
+  let mut refunded_order_count = 0_i64;
+  let mut course_paid_count = 0_i64;
+  let mut tip_paid_count = 0_i64;
+
+  let mut total_by_cur: BTreeMap<String, CurrencyRevenue> = BTreeMap::new();
+  let mut recent_by_cur: BTreeMap<String, CurrencyRevenue> = BTreeMap::new();
+
+  // 近 14 天连续日期桶（含今天），无单日填 0。
+  let start_day = today - chrono::Duration::days(13);
+  let mut daily_map: BTreeMap<chrono::NaiveDate, DailyOrderPoint> = (0..14)
+    .map(|offset| {
+      let day = start_day + chrono::Duration::days(offset);
+      (day, DailyOrderPoint { day: day.format("%Y-%m-%d").to_string(), ..Default::default() })
+    })
+    .collect();
+
+  for r in rows {
+    let cur = r.currency.trim().to_ascii_uppercase();
+    let cur = if cur.is_empty() { "CNY".to_string() } else { cur };
+    match r.status.as_str() {
+      "paid" => {
+        paid_order_count += 1;
+        match r.product_kind.as_str() {
+          "course" => course_paid_count += 1,
+          "tip" => tip_paid_count += 1,
+          _ => {}
+        }
+        let e = total_by_cur
+          .entry(cur.clone())
+          .or_insert_with(|| CurrencyRevenue { currency: cur.clone(), ..Default::default() });
+        e.paid_cents += r.amount;
+        e.paid_count += 1;
+
+        let effective_ts = r.paid_at.unwrap_or(r.created_at);
+        if effective_ts >= cutoff_30d {
+          let e30 = recent_by_cur
+            .entry(cur.clone())
+            .or_insert_with(|| CurrencyRevenue { currency: cur.clone(), ..Default::default() });
+          e30.paid_cents += r.amount;
+          e30.paid_count += 1;
+        }
+        let day_utc = effective_ts.with_timezone(&chrono::Utc).date_naive();
+        if let Some(bucket) = daily_map.get_mut(&day_utc) {
+          bucket.paid_count += 1;
+          match cur.as_str() {
+            "CNY" => bucket.cny_cents += r.amount,
+            "USD" => bucket.usd_cents += r.amount,
+            _ => {}
+          }
+        }
+      }
+      "pending" => pending_order_count += 1,
+      "refunded" => {
+        refunded_order_count += 1;
+        let e = total_by_cur
+          .entry(cur.clone())
+          .or_insert_with(|| CurrencyRevenue { currency: cur.clone(), ..Default::default() });
+        e.refunded_cents += r.amount;
+        e.refunded_count += 1;
+
+        if r.created_at >= cutoff_30d {
+          let e30 = recent_by_cur
+            .entry(cur.clone())
+            .or_insert_with(|| CurrencyRevenue { currency: cur.clone(), ..Default::default() });
+          e30.refunded_cents += r.amount;
+          e30.refunded_count += 1;
+        }
+      }
+      _ => {}
+    }
+  }
+
+  let mut revenue_by_currency: Vec<CurrencyRevenue> = total_by_cur.into_values().collect();
+  revenue_by_currency
+    .sort_by(|a, b| currency_sort_rank(&a.currency).cmp(&currency_sort_rank(&b.currency)));
+  let mut revenue_30d_by_currency: Vec<CurrencyRevenue> = recent_by_cur.into_values().collect();
+  revenue_30d_by_currency
+    .sort_by(|a, b| currency_sort_rank(&a.currency).cmp(&currency_sort_rank(&b.currency)));
+
+  OrderDashboardMetrics {
+    paid_order_count,
+    pending_order_count,
+    refunded_order_count,
+    course_paid_count,
+    tip_paid_count,
+    revenue_by_currency,
+    revenue_30d_by_currency,
+    recent_daily: daily_map.into_values().collect(),
+  }
+}
+
+/// Admin：商业化与权益概览（Pro 会员、课程权益，以及 `payments` 开启时的订单/营收/14日趋势）。
+#[post("/api/courses/admin/overview")]
+pub async fn admin_commerce_overview() -> Result<AdminCommerceOverview, ServerFnError> {
+  #[cfg(feature = "server")]
+  {
+    use app_core::entities::{entitlement, membership};
+    use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+
+    app_core::session::require_admin().await?;
+    let db = open_db().await?;
+    let now = chrono::Utc::now().fixed_offset();
+
+    let (
+      active_pro_members,
+      total_pro_members,
+      total_entitlements,
+      purchased_entitlements,
+      admin_granted_entitlements,
+    ) = tokio::try_join!(
+      membership::Entity::find()
+        .filter(membership::Column::Tier.eq("pro"))
+        .filter(membership::Column::ExpiresAt.gt(now))
+        .count(&db),
+      membership::Entity::find().count(&db),
+      entitlement::Entity::find().count(&db),
+      entitlement::Entity::find().filter(entitlement::Column::Source.eq("purchase")).count(&db),
+      entitlement::Entity::find().filter(entitlement::Column::Source.eq("admin_grant")).count(&db),
+    )
+    .map_err(|e| ServerFnError::new(e.to_string()))?;
+
+    #[cfg(feature = "payments")]
+    let summary = {
+      use app_core::entities::order;
+      use sea_orm::QuerySelect;
+
+      type OrderRowTuple = (
+        String,
+        String,
+        String,
+        i64,
+        chrono::DateTime<chrono::FixedOffset>,
+        Option<chrono::DateTime<chrono::FixedOffset>>,
+      );
+
+      let raw_rows: Vec<OrderRowTuple> = order::Entity::find()
+        .select_only()
+        .column(order::Column::Status)
+        .column(order::Column::ProductKind)
+        .column(order::Column::Currency)
+        .column(order::Column::Amount)
+        .column(order::Column::CreatedAt)
+        .column(order::Column::PaidAt)
+        .into_tuple()
+        .all(&db)
+        .await
+        .map_err(|e| ServerFnError::new(e.to_string()))?;
+
+      let metric_rows: Vec<OrderMetricRow> = raw_rows
+        .into_iter()
+        .map(|(status, product_kind, currency, amount, created_at, paid_at)| OrderMetricRow {
+          status,
+          product_kind,
+          currency,
+          amount,
+          created_at,
+          paid_at,
+        })
+        .collect();
+      let cutoff_30d = (chrono::Utc::now() - chrono::Duration::days(30)).fixed_offset();
+      let today = chrono::Utc::now().date_naive();
+      summarize_orders_for_dashboard(&metric_rows, cutoff_30d, today)
+    };
+
+    #[cfg(feature = "payments")]
+    let out = AdminCommerceOverview {
+      active_pro_members: active_pro_members as i64,
+      total_pro_members: total_pro_members as i64,
+      total_entitlements: total_entitlements as i64,
+      purchased_entitlements: purchased_entitlements as i64,
+      admin_granted_entitlements: admin_granted_entitlements as i64,
+      payments_enabled: true,
+      paid_order_count: summary.paid_order_count,
+      pending_order_count: summary.pending_order_count,
+      refunded_order_count: summary.refunded_order_count,
+      course_paid_count: summary.course_paid_count,
+      tip_paid_count: summary.tip_paid_count,
+      revenue_by_currency: summary.revenue_by_currency,
+      revenue_30d_by_currency: summary.revenue_30d_by_currency,
+      recent_daily: summary.recent_daily,
+    };
+
+    #[cfg(not(feature = "payments"))]
+    let out = AdminCommerceOverview {
+      active_pro_members: active_pro_members as i64,
+      total_pro_members: total_pro_members as i64,
+      total_entitlements: total_entitlements as i64,
+      purchased_entitlements: purchased_entitlements as i64,
+      admin_granted_entitlements: admin_granted_entitlements as i64,
+      payments_enabled: false,
+      ..Default::default()
+    };
+
+    Ok(out)
+  }
+  #[cfg(not(feature = "server"))]
+  {
+    Ok(AdminCommerceOverview::default())
   }
 }
 
@@ -3917,5 +4197,102 @@ mod tests {
     for ((path, want), got) in cases.iter().zip(got) {
       assert_eq!(got, *want, "{path}");
     }
+  }
+
+  #[test]
+  fn summarize_orders_for_dashboard_splits_currency_window_and_daily_buckets() {
+    use chrono::{DateTime, NaiveDate};
+
+    let ts = |s: &str| DateTime::parse_from_rfc3339(s).unwrap();
+    let today = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();
+    let cutoff_30d = ts("2026-11-23T00:00:00Z");
+
+    let rows = vec![
+      // Paid course CNY today
+      OrderMetricRow {
+        status: "paid".into(),
+        product_kind: "course".into(),
+        currency: "CNY".into(),
+        amount: 9900,
+        created_at: ts("2026-12-23T02:00:00Z"),
+        paid_at: Some(ts("2026-12-23T02:01:00Z")),
+      },
+      // Paid tip CNY 2 days ago
+      OrderMetricRow {
+        status: "paid".into(),
+        product_kind: "tip".into(),
+        currency: "cny".into(),
+        amount: 500,
+        created_at: ts("2026-12-21T08:00:00Z"),
+        paid_at: Some(ts("2026-12-21T08:00:30Z")),
+      },
+      // Paid course USD older than 30 days
+      OrderMetricRow {
+        status: "paid".into(),
+        product_kind: "course".into(),
+        currency: "USD".into(),
+        amount: 1900,
+        created_at: ts("2026-10-01T10:00:00Z"),
+        paid_at: Some(ts("2026-10-01T10:05:00Z")),
+      },
+      // Refunded tip CNY within 30 days
+      OrderMetricRow {
+        status: "refunded".into(),
+        product_kind: "tip".into(),
+        currency: "CNY".into(),
+        amount: 100,
+        created_at: ts("2026-12-22T01:00:00Z"),
+        paid_at: Some(ts("2026-12-22T01:01:00Z")),
+      },
+      // Pending order
+      OrderMetricRow {
+        status: "pending".into(),
+        product_kind: "course".into(),
+        currency: "CNY".into(),
+        amount: 9900,
+        created_at: ts("2026-12-23T03:00:00Z"),
+        paid_at: None,
+      },
+      // Closed order (ignored in revenue/counts)
+      OrderMetricRow {
+        status: "closed".into(),
+        product_kind: "course".into(),
+        currency: "CNY".into(),
+        amount: 9900,
+        created_at: ts("2026-12-20T03:00:00Z"),
+        paid_at: None,
+      },
+    ];
+
+    let summary = summarize_orders_for_dashboard(&rows, cutoff_30d, today);
+    assert_eq!(summary.paid_order_count, 3);
+    assert_eq!(summary.pending_order_count, 1);
+    assert_eq!(summary.refunded_order_count, 1);
+    assert_eq!(summary.course_paid_count, 2);
+    assert_eq!(summary.tip_paid_count, 1);
+
+    // Total revenue sorted CNY first, then USD
+    assert_eq!(summary.revenue_by_currency.len(), 2);
+    assert_eq!(summary.revenue_by_currency[0].currency, "CNY");
+    assert_eq!(summary.revenue_by_currency[0].paid_cents, 10_400);
+    assert_eq!(summary.revenue_by_currency[0].refunded_cents, 100);
+    assert_eq!(summary.revenue_by_currency[1].currency, "USD");
+    assert_eq!(summary.revenue_by_currency[1].paid_cents, 1900);
+
+    // 30d window excludes the October USD order
+    assert_eq!(summary.revenue_30d_by_currency.len(), 1);
+    assert_eq!(summary.revenue_30d_by_currency[0].currency, "CNY");
+    assert_eq!(summary.revenue_30d_by_currency[0].paid_cents, 10_400);
+    assert_eq!(summary.revenue_30d_by_currency[0].refunded_cents, 100);
+
+    // 14 continuous daily buckets ending on today
+    assert_eq!(summary.recent_daily.len(), 14);
+    assert_eq!(summary.recent_daily.first().unwrap().day, "2026-12-10");
+    assert_eq!(summary.recent_daily.last().unwrap().day, "2026-12-23");
+    assert_eq!(summary.recent_daily.last().unwrap().paid_count, 1);
+    assert_eq!(summary.recent_daily.last().unwrap().cny_cents, 9900);
+    let dec21 = summary.recent_daily.iter().find(|d| d.day == "2026-12-21").unwrap();
+    assert_eq!(dec21.paid_count, 1);
+    assert_eq!(dec21.cny_cents, 500);
   }
 }

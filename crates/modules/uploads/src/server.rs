@@ -82,15 +82,15 @@ pub async fn upload_image(name: String, data_base64: String) -> Result<String, S
   #[cfg(feature = "server")]
   {
     use app_core::engines::moderation::ModerationLabel;
-    use app_core::session::{current_session_user, require_session_verified};
+    use app_core::session::require_active_writer;
     use base64::Engine as _;
     use module_moderation::{enqueue_if_flagged, evaluate_submission};
     use sdk::{ImageRef, ModerationSubmission};
 
     // 0. Phase 8.2：匿名上传不再被允许。任何写盘 IO 必须有合法会话；
     //    如未来需要匿名图床通道，单开 `/api/upload/public` + 严格 rate limit。
-    // S4：写路径用 verified 会话（DB 回查 token_version，支持即时吊销）
-    require_session_verified().await?;
+    // S4 + 只读角色门禁：DB 回查 token_version、封禁状态与写权限（guest 只读不可上传）
+    let session_user = require_active_writer().await?;
 
     // 1. 取出 Base64 负载并按长度估算提前拒绝超大负载（写盘前第一道防线）
     let base64_str = check_upload_size(&data_base64).map_err(ServerFnError::new)?;
@@ -127,9 +127,8 @@ pub async fn upload_image(name: String, data_base64: String) -> Result<String, S
     // 7. ── 审核：在写盘前用 base64 data URL 调 vision LLM ──
     // 注意：用 base64 内联避免把私有图暴露给 LLM 供商前 URL；
     // 默认 moderation.enabled = false → pipeline 空，直接 Allow。
-    let session_user = current_session_user();
-    let session_id = session_user.as_ref().map(|u| u.id);
-    let session_nick = session_user.as_ref().map(|u| u.nickname.clone()).unwrap_or_default();
+    let session_id = Some(session_user.id);
+    let session_nick = session_user.nickname.clone();
     let data_url =
       format!("data:{};base64,{}", mime, base64::engine::general_purpose::STANDARD.encode(&data));
     let saved_url = format!("/uploads/{}", filename);

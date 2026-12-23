@@ -1,4 +1,6 @@
 #[cfg(feature = "course")]
+pub mod admin_commerce;
+#[cfg(feature = "course")]
 pub mod admin_entitlements;
 #[cfg(feature = "accounts")]
 pub mod auth_modal;
