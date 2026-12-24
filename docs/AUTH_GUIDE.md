@@ -21,13 +21,23 @@
    ```
 2. `.env` 配置了完整的 `SMTP_*` 环境变量（复用既有发信通道，支持阿里云邮件推送 DirectMail `smtpdm.aliyun.com:465`、腾讯云 SES `smtp.qcloudmail.com:465`、Resend SMTP `smtp.resend.com:465` 及标准企业邮箱）：
    ```env
-   SMTP_HOST=smtpdm.aliyun.com
+   # 默认通道（单通道只需配这一组；双通道时作为海外默认通道，例如 Resend）
+   SMTP_HOST=smtp.resend.com
    SMTP_PORT=465
-   SMTP_USERNAME=noreply@mail.example.com
-   SMTP_PASSWORD=your_smtp_password
+   SMTP_USERNAME=resend
+   SMTP_PASSWORD=re_your_api_key
    SMTP_FROM="DioxusPress <noreply@mail.example.com>"
+
+   # 可选：国内直投通道（全部留空即为单通道模式；配置后国内主流邮箱优先直投）
+   # SMTP_CN_HOST=smtpdm.aliyun.com
+   # SMTP_CN_PORT=465
+   # SMTP_CN_USERNAME=noreply@mail-cn.example.com
+   # SMTP_CN_PASSWORD=your_aliyun_smtp_password
+   # SMTP_CN_FROM="DioxusPress <noreply@mail-cn.example.com>"
    ```
-   > `SMTP_PORT=465` 使用隐式 TLS，其他端口（如 `587`）自动走 STARTTLS；建议为发信单独配置二级域名（如 `mail.example.com`）并配置 `SPF` / `DKIM` / `DMARC` 记录。
+   > - `SMTP_PORT=465` 使用隐式 TLS，其他端口（如 `587`）自动走 STARTTLS；使用 Resend 等非邮箱用户名（`SMTP_USERNAME=resend`）时必须显式提供合法的 `SMTP_FROM`。
+   > - **双通道路由与自动兜底**：配置可选的 `SMTP_CN_*` 后，收件域名为 `.cn` 或国内主流邮箱（`qq.com` / `foxmail.com` / `163.com` / `126.com` / `yeah.net` / `netease.com` / `sina.com` / `sohu.com` / `aliyun.com` / `139.com` / `21cn.com` / `tom.com` / `188.com` / `dingtalk.com` 及子域名）自动优先走 `SMTP_CN_*`，其余走 `SMTP_*`；任一主通道发送失败时，会自动使用备用通道的 `From:` 地址重建邮件并单跳兜底一次。
+   > - **DNS 子域名隔离**：建议单通道使用独立子域名（如 `mail.example.com`），双通道拆成两个独立子域名（如 `mail.example.com` 给 Resend、`mail-cn.example.com` 给阿里云 DirectMail），各自独立配置 `SPF` / `DKIM` / `DMARC` / `MX`，既不冲突也不影响主域名企业邮箱。
 
 ### 内置安全策略
 - 6 位数字验证码由 `OsRng` 生成，数据库仅存域分隔 `HMAC-SHA256` 哈希（从 `DATA_ENCRYPTION_KEY` / `JWT_SECRET` 派生）并常量时间比对，绝不落明文或打印日志；
