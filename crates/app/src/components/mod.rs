@@ -1,3 +1,5 @@
+#[cfg(feature = "accounts")]
+pub mod account_settings;
 #[cfg(feature = "course")]
 pub mod admin_commerce;
 #[cfg(feature = "course")]

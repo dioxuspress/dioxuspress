@@ -37,6 +37,11 @@ pub fn MyTopics() -> Element {
   rsx! { ModuleGate { id: "forum".to_string(), MyTopicsPage {} } }
 }
 
+#[component]
+pub fn AccountSettings() -> Element {
+  rsx! { crate::components::account_settings::AccountSettingsPage {} }
+}
+
 fn admin_commerce_panel() -> Element {
   #[cfg(feature = "course")]
   {

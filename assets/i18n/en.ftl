@@ -45,13 +45,52 @@ eco.not_found = Ecosystem not found
 # ── Auth / User ──
 auth.sign_in = Sign In
 auth.sign_in_desc = Choose a method to continue
+auth.email_only_desc = Enter your email to receive a 6-digit verification code
+auth.email_placeholder = Enter your email address
+auth.email_send_code = Send verification code
+auth.email_sending = Sending…
+auth.email_auto_register = New email addresses automatically create an account
+auth.email_sent_to = Code sent to
+auth.email_change = Change email
+auth.email_code_placeholder = 6-digit code
+auth.email_verify_sign_in = Verify & Sign In
+auth.email_verifying = Verifying…
+auth.email_resend = Resend code
+auth.email_resend_in = before resend
+auth.or_continue_with = or continue with
+auth.no_providers = No sign-in methods are currently configured
 auth.continue_with = Continue with
 auth.terms = By signing in, you agree to our Terms and Privacy Policy
 auth.logout = Sign Out
 auth.close = Close
+user.account_settings = Account Settings
 user.my_topics = My Topics
 user.my_annotations = My Annotations
 user.my_orders = My Orders
+
+# ── Account Settings (/me/account) ──
+account.title = Account Settings
+account.subtitle = Manage your display name, linked sign-in methods, and active sessions
+account.sign_in_required = Sign in required
+account.sign_in_prompt = Sign in to update your display name, link an email address, and manage active sessions
+account.profile_title = Profile
+account.joined_at = Joined
+account.nickname_label = Display name
+account.nickname_placeholder = Enter a display name (max 32 characters)
+account.save_nickname = Save name
+account.nickname_saved = Display name updated
+account.methods_title = Sign-in Methods
+account.methods_desc = Identities linked to this account share the same user ID, role, and entitlements
+account.linked_badge = Linked
+account.bind_email_title = Link an email address
+account.bind_email_desc = Sign in directly with a 6-digit email code while keeping your existing role and purchases
+account.bind_email_action = Verify & Link
+account.bind_email_success = Email address linked successfully
+account.bind_email_disabled = Email verification sign-in is not currently enabled on this site
+account.security_title = Sessions & Security
+account.security_desc = Immediately revoke all active sessions across every browser and device
+account.revoke_all_sessions = Sign out all devices
+account.revoked_success = All active sessions have been signed out
 
 # ── Blog ──
 blog.title = Blog

@@ -150,8 +150,9 @@ pub fn classify_path(path: &str) -> Option<bool> {
   if !path.starts_with("/api/") {
     return None;
   }
-  // 下单（H4）每次写一行订单并调用一次网关，与登录 / 回调同用严格桶。
-  const SENSITIVE: [&str; 4] = ["/api/auth/", "/api/pay/", "/api/orders/create", "/api/orders/tip"];
+  // 下单（H4）与账号邮箱绑定 OTP 写路径与登录同用严格桶。
+  const SENSITIVE: [&str; 5] =
+    ["/api/auth/", "/api/account/email/", "/api/pay/", "/api/orders/create", "/api/orders/tip"];
   Some(SENSITIVE.iter().any(|p| path.starts_with(p)))
 }
 
@@ -180,16 +181,20 @@ impl ProxyTrustConfig {
   }
 }
 
-/// 从请求头 / 连接信息解析限流键（可注入策略，便于单测）。
-pub fn client_key_with_config(req: &Request, cfg: ProxyTrustConfig) -> String {
+/// 从请求头与扩展中按代理策略解析客户端 IP 键（供限流中间件与邮箱 OTP 频控共用）。
+pub fn client_key_from_parts(
+  headers: &axum::http::HeaderMap,
+  extensions: &axum::http::Extensions,
+  cfg: ProxyTrustConfig,
+) -> String {
   if cfg.trust_headers {
-    if let Some(real) = req.headers().get("x-real-ip").and_then(|v| v.to_str().ok()) {
+    if let Some(real) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
       let ip = real.trim();
       if !ip.is_empty() {
         return ip.to_string();
       }
     }
-    if let Some(xff) = req.headers().get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
       let hops: Vec<&str> = xff.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
       if !hops.is_empty() {
         // 标准反代（Nginx / Cloudflare / ALB）把真实客户端 IP 追加到 XFF 右侧；
@@ -199,16 +204,34 @@ pub fn client_key_with_config(req: &Request, cfg: ProxyTrustConfig) -> String {
       }
     }
   }
-  if let Some(ConnectInfo(addr)) = req.extensions().get::<ConnectInfo<SocketAddr>>() {
+  if let Some(ConnectInfo(addr)) = extensions.get::<ConnectInfo<SocketAddr>>() {
     return addr.ip().to_string();
   }
   "global".to_string()
 }
 
+fn global_proxy_trust_config() -> ProxyTrustConfig {
+  static PROXY_CFG: std::sync::OnceLock<ProxyTrustConfig> = std::sync::OnceLock::new();
+  *PROXY_CFG.get_or_init(ProxyTrustConfig::from_env)
+}
+
+/// 从请求头 / 连接信息解析限流键（可注入策略，便于单测）。
+pub fn client_key_with_config(req: &Request, cfg: ProxyTrustConfig) -> String {
+  client_key_from_parts(req.headers(), req.extensions(), cfg)
+}
+
+/// 从请求头与扩展解析客户端 IP 键（读取全局 `TRUST_PROXY_*` 配置；供 server fn 复用）。
+#[cfg(feature = "accounts")]
+pub fn client_key_from_headers_and_ext(
+  headers: &axum::http::HeaderMap,
+  extensions: &axum::http::Extensions,
+) -> String {
+  client_key_from_parts(headers, extensions, global_proxy_trust_config())
+}
+
 /// 从请求解析限流键（读取全局环境配置）。
 pub fn client_key(req: &Request) -> String {
-  static PROXY_CFG: std::sync::OnceLock<ProxyTrustConfig> = std::sync::OnceLock::new();
-  client_key_with_config(req, *PROXY_CFG.get_or_init(ProxyTrustConfig::from_env))
+  client_key_with_config(req, global_proxy_trust_config())
 }
 
 /// 中间件本体。超限返回 `429 Too Many Requests` + `Retry-After: 1`。
@@ -289,6 +312,9 @@ mod tests {
     assert_eq!(classify_path("/assets/tailwind.css"), None);
     assert_eq!(classify_path("/api/comments/list"), Some(false));
     assert_eq!(classify_path("/api/auth/login/github"), Some(true));
+    assert_eq!(classify_path("/api/auth/email/send"), Some(true));
+    assert_eq!(classify_path("/api/account/email/send"), Some(true));
+    assert_eq!(classify_path("/api/account/me"), Some(false));
     assert_eq!(classify_path("/api/pay/alipay/notify"), Some(true));
     // H4：下单每次写一行订单并调用一次网关。
     assert_eq!(classify_path("/api/orders/create"), Some(true));

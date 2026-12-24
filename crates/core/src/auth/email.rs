@@ -66,6 +66,114 @@ pub struct SendOtpOutcome {
   pub expires_in_secs: u64,
 }
 
+/// A single linked sign-in identity belonging to an authenticated account.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AccountIdentityRecord {
+  pub provider: String,
+  pub display_label: String,
+  pub detail: Option<String>,
+  pub created_at: String,
+}
+
+/// Full self-service profile snapshot for `/me/account`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AccountProfile {
+  pub id: i32,
+  pub nickname: String,
+  pub avatar_url: Option<String>,
+  pub role: String,
+  pub created_at: String,
+  pub bound_email: Option<String>,
+  pub identities: Vec<AccountIdentityRecord>,
+}
+
+/// Validate and trim a user-chosen display nickname (`1..=32` chars, no control chars).
+pub fn validate_nickname(raw: &str, lang: Language) -> AppResult<String> {
+  let trimmed = raw.trim();
+  let len = trimmed.chars().count();
+  if len == 0 {
+    return Err(AppError::validation(lang.pick("昵称不能为空", "Display name cannot be empty")));
+  }
+  if len > MAX_NICKNAME_LEN {
+    return Err(AppError::validation(
+      lang.pick("昵称长度不能超过 32 个字符", "Display name must be 32 characters or fewer"),
+    ));
+  }
+  if trimmed.chars().any(|c| c.is_control()) {
+    return Err(AppError::validation(
+      lang.pick("昵称不能包含控制字符", "Display name contains invalid control characters"),
+    ));
+  }
+  Ok(trimmed.to_string())
+}
+
+/// Fetch an authenticated user's profile and linked sign-in identities.
+pub async fn get_account_profile(
+  db: &DatabaseConnection,
+  user_id: i32,
+) -> AppResult<AccountProfile> {
+  let db_user = user::Entity::find_by_id(user_id)
+    .one(db)
+    .await?
+    .ok_or_else(|| AppError::auth("用户已不存在"))?;
+
+  let rows = user_identity::Entity::find()
+    .filter(user_identity::Column::UserId.eq(user_id))
+    .order_by_asc(user_identity::Column::CreatedAt)
+    .all(db)
+    .await?;
+
+  let mut bound_email = None;
+  let mut identities = Vec::with_capacity(rows.len());
+  for row in rows {
+    let (display_label, detail) = if row.provider == EMAIL_PROVIDER_ID {
+      if bound_email.is_none() {
+        bound_email = Some(row.provider_uid.clone());
+      }
+      ("Email".to_string(), Some(row.provider_uid))
+    } else if let Some(p) = crate::auth::Provider::from_id(&row.provider) {
+      (p.display().display_name, None)
+    } else {
+      (row.provider.clone(), None)
+    };
+    identities.push(AccountIdentityRecord {
+      provider: row.provider,
+      display_label,
+      detail,
+      created_at: row.created_at.format("%Y-%m-%d").to_string(),
+    });
+  }
+
+  Ok(AccountProfile {
+    id: db_user.id,
+    nickname: db_user.nickname,
+    avatar_url: db_user.avatar_url,
+    role: db_user.role,
+    created_at: db_user.created_at.format("%Y-%m-%d").to_string(),
+    bound_email,
+    identities,
+  })
+}
+
+/// Update an authenticated user's display nickname and return the updated model.
+pub async fn update_user_nickname(
+  db: &DatabaseConnection,
+  user_id: i32,
+  raw_nickname: &str,
+  lang: Language,
+) -> AppResult<user::Model> {
+  let nickname = validate_nickname(raw_nickname, lang)?;
+  let db_user = user::Entity::find_by_id(user_id)
+    .one(db)
+    .await?
+    .ok_or_else(|| AppError::auth(lang.pick("用户不存在", "Account not found")))?;
+  let mut active: user::ActiveModel = db_user.into();
+  active.nickname = Set(nickname);
+  active.updated_at = Set(Utc::now().fixed_offset());
+  let updated = user::Entity::update(active).exec(db).await?;
+  Ok(updated)
+}
+
 /// Normalize and strictly validate an email address (ASCII lowercase, RFC 5321
 /// length bounds, anti-header-injection, and `lettre::message::Mailbox` check).
 pub fn normalize_and_validate_email(raw: &str) -> AppResult<String> {
@@ -863,6 +971,15 @@ mod tests {
     assert_ne!(h_login, h_bind);
     assert_ne!(h_login, h_other_email);
     assert_ne!(h_login, h_other_key);
+  }
+
+  #[test]
+  fn validate_nickname_checks_bounds_and_control_chars() {
+    assert_eq!(validate_nickname("  Rustacean  ", Language::En).unwrap(), "Rustacean");
+    assert_eq!(validate_nickname("小铁锈", Language::Zh).unwrap(), "小铁锈");
+    assert!(validate_nickname("   ", Language::Zh).is_err());
+    assert!(validate_nickname(&"a".repeat(33), Language::En).is_err());
+    assert!(validate_nickname("bad\nname", Language::En).is_err());
   }
 
   #[test]

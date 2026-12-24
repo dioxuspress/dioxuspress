@@ -45,13 +45,52 @@ eco.not_found = 未找到该生态
 # ── 登录 / 用户 ──
 auth.sign_in = 登录
 auth.sign_in_desc = 选择一种方式继续
+auth.email_only_desc = 输入邮箱获取 6 位验证码，无需密码
+auth.email_placeholder = 输入你的邮箱地址
+auth.email_send_code = 发送验证码
+auth.email_sending = 正在发送…
+auth.email_auto_register = 未注册的邮箱验证后将自动创建账号
+auth.email_sent_to = 验证码已发送至
+auth.email_change = 更换邮箱
+auth.email_code_placeholder = 6 位数字验证码
+auth.email_verify_sign_in = 验证并登录
+auth.email_verifying = 正在验证…
+auth.email_resend = 重新发送验证码
+auth.email_resend_in = 后可重新发送
+auth.or_continue_with = 或使用第三方账号
+auth.no_providers = 暂未配置可用的登录方式
 auth.continue_with = 继续
 auth.terms = 登录即表示你同意我们的服务条款和隐私政策
 auth.logout = 退出登录
 auth.close = 关闭
+user.account_settings = 账号设置
 user.my_topics = 我的话题
 user.my_annotations = 我的标注
 user.my_orders = 我的订单
+
+# ── 账号设置（/me/account）──
+account.title = 账号设置
+account.subtitle = 管理个人展示资料、已绑定登录方式与会话安全
+account.sign_in_required = 请先登录
+account.sign_in_prompt = 登录后可修改展示昵称、绑定邮箱及管理登录会话
+account.profile_title = 基本资料
+account.joined_at = 加入于
+account.nickname_label = 展示昵称
+account.nickname_placeholder = 输入新的展示昵称（最多 32 个字符）
+account.save_nickname = 保存昵称
+account.nickname_saved = 展示昵称已更新
+account.methods_title = 登录方式
+account.methods_desc = 已关联到当前账号的身份凭证；不同方式可登录同一账号并共享全部权益
+account.linked_badge = 已绑定
+account.bind_email_title = 绑定邮箱登录
+account.bind_email_desc = 绑定后可使用该邮箱验证码直接登录当前账号，完整保留历史角色与已购权益
+account.bind_email_action = 确认绑定
+account.bind_email_success = 邮箱绑定成功，后续可直接通过该邮箱验证码登录
+account.bind_email_disabled = 当前站点暂未启用邮箱验证码登录服务
+account.security_title = 会话与安全
+account.security_desc = 使所有浏览器和设备上的登录态立即失效，并退出当前设备
+account.revoke_all_sessions = 退出所有设备
+account.revoked_success = 已退出所有设备的登录会话
 
 # ── 博客页 ──
 blog.title = 博客

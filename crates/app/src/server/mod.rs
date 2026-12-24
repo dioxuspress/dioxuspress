@@ -239,6 +239,115 @@ fn resolve_provider(
 
 // ========== Auth 端点 ==========
 
+/// Available sign-in options returned to `AuthModal` (email OTP + OAuth providers).
+#[cfg(feature = "accounts")]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AuthOptions {
+  pub email_enabled: bool,
+  pub oauth_providers: Vec<app_core::AuthProviderDisplay>,
+}
+
+/// Cooldown and TTL metadata returned after dispatching an email OTP code.
+#[cfg(feature = "accounts")]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SendOtpResult {
+  pub cooldown_secs: u64,
+  pub expires_in_secs: u64,
+}
+
+/// A single sign-in identity linked to the current authenticated user.
+#[cfg(feature = "accounts")]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LinkedIdentity {
+  pub provider: String,
+  pub display_label: String,
+  pub detail: Option<String>,
+  pub created_at: String,
+}
+
+/// Account settings payload for `/me/account`.
+#[cfg(feature = "accounts")]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MyAccountInfo {
+  pub id: i32,
+  pub nickname: String,
+  pub avatar_url: Option<String>,
+  pub role: String,
+  pub created_at: String,
+  pub email_enabled: bool,
+  pub bound_email: Option<String>,
+  pub identities: Vec<LinkedIdentity>,
+}
+
+#[cfg(all(feature = "server", feature = "accounts"))]
+fn parse_auth_lang(raw: Option<&str>, site_config: &SiteConfig) -> app_core::i18n::Language {
+  match raw {
+    Some("en") => app_core::i18n::Language::En,
+    Some("zh") => app_core::i18n::Language::Zh,
+    _ => site_config.default_language_enum(),
+  }
+}
+
+#[cfg(all(feature = "server", feature = "accounts"))]
+fn current_client_ip() -> String {
+  use dioxus::fullstack::FullstackContext;
+  let Some(ctx) = FullstackContext::current() else {
+    return "global".to_string();
+  };
+  let parts = ctx.parts_mut();
+  let ip =
+    crate::server::rate_limit::client_key_from_headers_and_ext(&parts.headers, &parts.extensions);
+  drop(parts);
+  ip
+}
+
+#[cfg(all(feature = "server", feature = "accounts"))]
+fn session_cookie_secure_flag() -> &'static str {
+  if std::env::var("BASE_URL").ok().is_some_and(|u| u.starts_with("https://")) {
+    "; Secure"
+  } else {
+    ""
+  }
+}
+
+#[cfg(all(feature = "server", feature = "accounts"))]
+fn attach_session_cookie(jwt_token: &str) -> Result<(), ServerFnError> {
+  use dioxus::fullstack::FullstackContext;
+  let header_val = format!(
+    "session={}; HttpOnly; Path=/; Max-Age=604800; SameSite=Lax{}",
+    jwt_token,
+    session_cookie_secure_flag()
+  );
+  let parsed: axum::http::HeaderValue =
+    header_val.parse().map_err(|e| ServerFnError::new(format!("Invalid session cookie: {e}")))?;
+  if let Some(ctx) = FullstackContext::current() {
+    ctx.add_response_header(axum::http::header::SET_COOKIE, parsed);
+  }
+  Ok(())
+}
+
+#[cfg(all(feature = "server", feature = "accounts"))]
+fn attach_clear_session_cookie() -> Result<(), ServerFnError> {
+  use dioxus::fullstack::FullstackContext;
+  let header_val =
+    format!("session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax{}", session_cookie_secure_flag());
+  let parsed: axum::http::HeaderValue =
+    header_val.parse().map_err(|e| ServerFnError::new(format!("Invalid session cookie: {e}")))?;
+  if let Some(ctx) = FullstackContext::current() {
+    ctx.add_response_header(axum::http::header::SET_COOKIE, parsed);
+  }
+  Ok(())
+}
+
+#[cfg(all(feature = "server", feature = "accounts"))]
+fn load_active_site_config() -> SiteConfig {
+  site_json_path()
+    .to_str()
+    .and_then(|p| SiteConfig::load_cached(p).ok())
+    .map(|cfg| (*cfg).clone())
+    .unwrap_or_default()
+}
+
 #[cfg(feature = "accounts")]
 #[post("/api/auth/providers")]
 pub async fn get_auth_providers() -> Result<Vec<app_core::AuthProviderDisplay>, ServerFnError> {
@@ -250,6 +359,302 @@ pub async fn get_auth_providers() -> Result<Vec<app_core::AuthProviderDisplay>, 
   #[cfg(not(feature = "server"))]
   {
     Ok(vec![])
+  }
+}
+
+/// Return both passwordless email OTP availability (dual-gated) and OAuth providers.
+#[cfg(feature = "accounts")]
+#[post("/api/auth/options")]
+pub async fn get_auth_options() -> Result<AuthOptions, ServerFnError> {
+  #[cfg(feature = "server")]
+  {
+    let (auth_service, site_config) = build_auth_service();
+    Ok(AuthOptions {
+      email_enabled: app_core::auth::email_auth_enabled(&site_config),
+      oauth_providers: auth_service.list_available_providers(&site_config),
+    })
+  }
+  #[cfg(not(feature = "server"))]
+  {
+    Ok(AuthOptions { email_enabled: false, oauth_providers: vec![] })
+  }
+}
+
+/// Send a 6-digit passwordless login/registration OTP code to the given email address.
+#[cfg(feature = "accounts")]
+#[post("/api/auth/email/send")]
+pub async fn send_email_otp(
+  email: String,
+  lang: Option<String>,
+) -> Result<SendOtpResult, ServerFnError> {
+  #[cfg(feature = "server")]
+  {
+    use app_core::auth::email::{EmailOtpService, OtpPurpose};
+    use app_core::db::get_or_init_pool;
+    use app_core::mailer::MailerConfig;
+
+    let site_config = load_active_site_config();
+    let target_lang = parse_auth_lang(lang.as_deref(), &site_config);
+    if !app_core::auth::email_auth_enabled(&site_config) {
+      return Err(ServerFnError::new(
+        target_lang.pick("邮箱验证码登录未启用", "Email verification sign-in is not enabled"),
+      ));
+    }
+    let mailer_cfg = MailerConfig::from_env().map_err(|_| {
+      ServerFnError::new(target_lang.pick("发信服务暂不可用", "Email delivery is not configured"))
+    })?;
+    let db = get_or_init_pool().await.map_err(app_core::error::AppError::from)?;
+    let client_ip = current_client_ip();
+    let outcome = EmailOtpService::request_code(
+      &db,
+      &mailer_cfg,
+      site_config.site_name_or_default(),
+      target_lang,
+      &email,
+      OtpPurpose::Login,
+      None,
+      &client_ip,
+    )
+    .await?;
+    Ok(SendOtpResult {
+      cooldown_secs: outcome.cooldown_secs,
+      expires_in_secs: outcome.expires_in_secs,
+    })
+  }
+  #[cfg(not(feature = "server"))]
+  {
+    let _ = (email, lang);
+    Ok(SendOtpResult { cooldown_secs: 60, expires_in_secs: 600 })
+  }
+}
+
+/// Verify a 6-digit login OTP code, issue the `HttpOnly` JWT session cookie, and return `SessionUser`.
+#[cfg(feature = "accounts")]
+#[post("/api/auth/email/verify")]
+pub async fn verify_email_otp(
+  email: String,
+  code: String,
+  lang: Option<String>,
+) -> Result<SessionUser, ServerFnError> {
+  #[cfg(feature = "server")]
+  {
+    use app_core::auth::email::EmailOtpService;
+    use app_core::auth::ACCOUNT_BANNED_ERROR_CODE;
+    use app_core::db::get_or_init_pool;
+    use app_core::session::create_jwt;
+
+    let site_config = load_active_site_config();
+    let target_lang = parse_auth_lang(lang.as_deref(), &site_config);
+    if !app_core::auth::email_auth_enabled(&site_config) {
+      return Err(ServerFnError::new(
+        target_lang.pick("邮箱验证码登录未启用", "Email verification sign-in is not enabled"),
+      ));
+    }
+    let db = get_or_init_pool().await.map_err(app_core::error::AppError::from)?;
+    let user = match EmailOtpService::verify_and_login(&db, &email, &code, target_lang).await {
+      Ok(u) => u,
+      Err(e) if e.client_message() == ACCOUNT_BANNED_ERROR_CODE => {
+        return Err(ServerFnError::new(
+          target_lang.pick("该账号已被封禁，无法登录", "This account has been suspended"),
+        ));
+      }
+      Err(e) => return Err(ServerFnError::from(e)),
+    };
+    let jwt = create_jwt(&user)?;
+    attach_session_cookie(&jwt)?;
+    Ok(SessionUser {
+      id: user.id,
+      nickname: user.nickname,
+      avatar_url: user.avatar_url,
+      role: user.role,
+      token_version: user.token_version,
+    })
+  }
+  #[cfg(not(feature = "server"))]
+  {
+    let _ = (email, code, lang);
+    Err(ServerFnError::new("client stub"))
+  }
+}
+
+/// Fetch the current verified user's profile and linked sign-in identities for `/me/account`.
+#[cfg(feature = "accounts")]
+#[post("/api/account/me")]
+pub async fn get_my_account() -> Result<MyAccountInfo, ServerFnError> {
+  #[cfg(feature = "server")]
+  {
+    use app_core::auth::email::get_account_profile;
+    use app_core::db::get_or_init_pool;
+    use app_core::session::require_session_verified;
+
+    let session = require_session_verified().await?;
+    let db = get_or_init_pool().await.map_err(app_core::error::AppError::from)?;
+    let profile = get_account_profile(&db, session.id).await?;
+    let site_config = load_active_site_config();
+    Ok(MyAccountInfo {
+      id: profile.id,
+      nickname: profile.nickname,
+      avatar_url: profile.avatar_url,
+      role: profile.role,
+      created_at: profile.created_at,
+      email_enabled: app_core::auth::email_auth_enabled(&site_config),
+      bound_email: profile.bound_email,
+      identities: profile
+        .identities
+        .into_iter()
+        .map(|i| LinkedIdentity {
+          provider: i.provider,
+          display_label: i.display_label,
+          detail: i.detail,
+          created_at: i.created_at,
+        })
+        .collect(),
+    })
+  }
+  #[cfg(not(feature = "server"))]
+  {
+    Err(ServerFnError::new("client stub"))
+  }
+}
+
+/// Update the authenticated user's display nickname and refresh their JWT session cookie.
+#[cfg(feature = "accounts")]
+#[post("/api/account/nickname")]
+pub async fn update_my_nickname(
+  nickname: String,
+  lang: Option<String>,
+) -> Result<SessionUser, ServerFnError> {
+  #[cfg(feature = "server")]
+  {
+    use app_core::auth::email::update_user_nickname;
+    use app_core::db::get_or_init_pool;
+    use app_core::session::{create_jwt, require_session_verified};
+
+    let session = require_session_verified().await?;
+    let site_config = load_active_site_config();
+    let target_lang = parse_auth_lang(lang.as_deref(), &site_config);
+    let db = get_or_init_pool().await.map_err(app_core::error::AppError::from)?;
+    let updated = update_user_nickname(&db, session.id, &nickname, target_lang).await?;
+    let jwt = create_jwt(&updated)?;
+    attach_session_cookie(&jwt)?;
+    Ok(SessionUser {
+      id: updated.id,
+      nickname: updated.nickname,
+      avatar_url: updated.avatar_url,
+      role: updated.role,
+      token_version: updated.token_version,
+    })
+  }
+  #[cfg(not(feature = "server"))]
+  {
+    let _ = (nickname, lang);
+    Err(ServerFnError::new("client stub"))
+  }
+}
+
+/// Send a 6-digit OTP code to link an email address to the currently signed-in account.
+#[cfg(feature = "accounts")]
+#[post("/api/account/email/send")]
+pub async fn send_bind_email_otp(
+  email: String,
+  lang: Option<String>,
+) -> Result<SendOtpResult, ServerFnError> {
+  #[cfg(feature = "server")]
+  {
+    use app_core::auth::email::{EmailOtpService, OtpPurpose};
+    use app_core::db::get_or_init_pool;
+    use app_core::mailer::MailerConfig;
+    use app_core::session::require_session_verified;
+
+    let session = require_session_verified().await?;
+    let site_config = load_active_site_config();
+    let target_lang = parse_auth_lang(lang.as_deref(), &site_config);
+    if !app_core::auth::email_auth_enabled(&site_config) {
+      return Err(ServerFnError::new(
+        target_lang.pick("邮箱绑定暂未启用", "Email linking is not enabled"),
+      ));
+    }
+    let mailer_cfg = MailerConfig::from_env().map_err(|_| {
+      ServerFnError::new(target_lang.pick("发信服务暂不可用", "Email delivery is not configured"))
+    })?;
+    let db = get_or_init_pool().await.map_err(app_core::error::AppError::from)?;
+    let client_ip = current_client_ip();
+    let outcome = EmailOtpService::request_code(
+      &db,
+      &mailer_cfg,
+      site_config.site_name_or_default(),
+      target_lang,
+      &email,
+      OtpPurpose::Bind,
+      Some(session.id),
+      &client_ip,
+    )
+    .await?;
+    Ok(SendOtpResult {
+      cooldown_secs: outcome.cooldown_secs,
+      expires_in_secs: outcome.expires_in_secs,
+    })
+  }
+  #[cfg(not(feature = "server"))]
+  {
+    let _ = (email, lang);
+    Ok(SendOtpResult { cooldown_secs: 60, expires_in_secs: 600 })
+  }
+}
+
+/// Verify a `"bind"` OTP code and attach the email identity to the currently signed-in account.
+#[cfg(feature = "accounts")]
+#[post("/api/account/email/verify")]
+pub async fn verify_bind_email_otp(
+  email: String,
+  code: String,
+  lang: Option<String>,
+) -> Result<String, ServerFnError> {
+  #[cfg(feature = "server")]
+  {
+    use app_core::auth::email::EmailOtpService;
+    use app_core::db::get_or_init_pool;
+    use app_core::session::require_session_verified;
+
+    let session = require_session_verified().await?;
+    let site_config = load_active_site_config();
+    let target_lang = parse_auth_lang(lang.as_deref(), &site_config);
+    if !app_core::auth::email_auth_enabled(&site_config) {
+      return Err(ServerFnError::new(
+        target_lang.pick("邮箱绑定暂未启用", "Email linking is not enabled"),
+      ));
+    }
+    let db = get_or_init_pool().await.map_err(app_core::error::AppError::from)?;
+    let bound =
+      EmailOtpService::verify_and_bind(&db, session.id, &email, &code, target_lang).await?;
+    Ok(bound)
+  }
+  #[cfg(not(feature = "server"))]
+  {
+    let _ = (email, code, lang);
+    Err(ServerFnError::new("client stub"))
+  }
+}
+
+/// Revoke all sessions across all devices for the current user (`bump_token_version`) and clear cookie.
+#[cfg(feature = "accounts")]
+#[post("/api/account/revoke-sessions")]
+pub async fn revoke_all_my_sessions() -> Result<(), ServerFnError> {
+  #[cfg(feature = "server")]
+  {
+    use app_core::db::get_or_init_pool;
+    use app_core::session::{bump_token_version, require_session_verified};
+
+    let session = require_session_verified().await?;
+    let db = get_or_init_pool().await.map_err(app_core::error::AppError::from)?;
+    bump_token_version(&db, session.id).await.map_err(app_core::error::AppError::from)?;
+    attach_clear_session_cookie()?;
+    tracing::info!(user_id = session.id, "account: revoked all active sessions");
+    Ok(())
+  }
+  #[cfg(not(feature = "server"))]
+  {
+    Ok(())
   }
 }
 
