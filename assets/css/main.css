@@ -245,10 +245,3 @@ code[class*="language-"] .token {
     box-shadow: 0 20px 40px -12px rgba(15, 23, 42, 0.28);
   }
 }
-/* dioxus-ui FB-23: Tree grid/item lacks min-w-0 in dioxus-shadcn 0.8.0 */
-.reading-sidebar [role="tree"],
-.reading-sidebar [role="group"],
-.reading-sidebar [role="treeitem"],
-.reading-sidebar [data-dxui-tree-row] {
-  min-width: 0;
-}
