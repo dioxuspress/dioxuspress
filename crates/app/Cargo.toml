@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "0.3.0"
+version = "0.4.0"
 authors = ["yuxuetr <54.yeying@gmail.com>"]
 edition = "2021"
 build = "build.rs"

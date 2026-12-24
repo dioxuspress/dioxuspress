@@ -5,6 +5,59 @@ All notable changes to **DioxusPress** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.4.0] - 2026-12-24
+
+Version **0.4.0** upgrades **DioxusPress** to **`dioxus-shadcn 0.10.0`** and
+**Dioxus `0.7.10`** (`dx 0.7.12` verified Docker bundles), hardens gateway/auth/
+upload/payment security, and ships the wide course code workbench, WeChat Pay
+single-gateway wiring, admin user management & commerce dashboard, and
+flicker-free SPA admin layout.
+
+### Added
+- **Admin Console & Commerce Management**:
+  - Added user ban enforcement, user search, and a commerce dashboard covering
+    orders, revenue, and refund workflows.
+  - Added a persistent SPA admin layout that eliminates the transient 403 flash
+    and sidebar flicker on tab navigation and auth hydration.
+- **Course Workbench, Tipping & Payments**:
+  - Added responsive collapsible reading outlines (auto-collapsing on narrow
+    viewports with manual toggle persistence) and a wide dark code workbench.
+  - Wired single-gateway WeChat Pay fallback, webhook JSON handling, QR payment
+    status polling, and Docker Compose environment variables.
+  - Added a `¥1` tip tier and 5-tier selector layout.
+- **Content, Diagrams & Internationalization**:
+  - Added zoomable fullscreen lightbox previews for Mermaid diagrams and
+    documentation images.
+  - Added theme-aware SVG cover support and raster share images for Showcase
+    cases.
+  - Added a one-click navbar language switcher and localized code/diagram
+    controls with distinct source vs. interface language tracking and aligned
+    SSR document language / cache variants.
+
+### Fixed
+- **Security & Core Reliability**:
+  - Hardened gateway redirect handling, rate limiting, CSRF protection, request
+    body limits, auth ACL enforcement, moderation blocklist, upload quarantine,
+    and MDX sanitization.
+  - Fixed `>4 MiB` conditional cache corruption, zero-RPC SSR `ModuleGate`
+    evaluation, and hot-reload reliability; cached disk scans and made payment
+    settlement atomic with database indexes.
+  - Updated `lettre` and `serde_json` to patched releases.
+- **Layout & Rendering**:
+  - Prevented left clipping on wide display math blocks.
+  - Reserved SVG diagram dimensions, kept zoom hints clear of diagram edges,
+    kept mobile diagram controls above page annotations, and fixed navbar
+    overflow.
+  - Removed the temporary `FB-23` CSS `min-width: 0` workaround for sidebar
+    `Tree` truncation now handled natively by `dioxus-shadcn 0.10.0`.
+
+### Changed
+- Upgraded `dioxus-shadcn` from `0.7.0` / `0.8.0` to **`0.10.0`** and Dioxus
+  crates to **`0.7.10`** (with verified `dx 0.7.12` Linux GNU bundles in
+  `Dockerfile`).
+- Purified framework boundaries and aligned all workspace crates,
+  `rie-gateway`, and `dioxuspress-cli` to **`0.4.0`**.
+
 ## [0.3.0] - 2026-11-28
 
 Version **0.3.0** establishes **DioxusPress** as a pure, composable open-source

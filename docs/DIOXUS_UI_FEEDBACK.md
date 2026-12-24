@@ -3,13 +3,15 @@
 > 在 rustineverything.app 迁移到 [`dioxus-shadcn`](https://github.com/dioxuspress/dioxus-ui) 的过程中（计划见 [`DIOXUS_UI_MIGRATION.md`](DIOXUS_UI_MIGRATION.md)），
 > 记录组件库本身的问题与改进点，之后整理成 dioxus-ui 的 issue / RFC。
 
-## 汇总（2026-11-25，本站已升级至 dioxus-shadcn 0.7.0）
+## 汇总（2026-12-24，本站已升级至 dioxus-shadcn 0.10.0）
 
 没有待上游处理的条目。
 
 - 已修复：
   - 0.6.1 / 0.6.2 修复 FB-01 ~ FB-08、FB-10、FB-11、FB-14、FB-15。
   - 0.6.3 修复 FB-13、FB-17、FB-18、FB-19、FB-21，依据 dioxus-ui RFC 0081。
+  - 0.9.0 修复 FB-22（`JsChannel` 构造器导出）。
+  - 0.10.0 修复 FB-23（`Tree` / `TreeItem` 窄侧栏 `min-w-0` 截断）。
   - 本站为这些问题写的临时处理已全部删除。
 - 上游以文档说明代替修复：FB-20。组件文档写明 NavigationMenu 需要 hydration 才能展开，本站的生态菜单继续用纯 CSS（D5）。
 - 上游 wontfix，并给出了理由：FB-09、FB-12、FB-16。
@@ -237,11 +239,11 @@
 - Component and version — `dioxus-shadcn` 0.9.0 and the matching `dxui` template, `script.rs`.
 - Reproduction — In dioxus-ui run `dx serve --web --package dioxus-ui-web-demo --bin preview --hot-patch` with dx 0.7.12. The generated module imports `JsChannel` for an instance check, but the inline script exports only the factory. Chrome rejects the import before the preview mounts.
 - Scope — Reproduced on the experimental fat binary. The ordinary component site and hydration checks pass without hot patching.
-- Resolution — Track the constructor export and template fix in [dioxus-ui #32](https://github.com/dioxuspress/dioxus-ui/pull/32). No downstream workaround.
+- Resolution — Fixed in `dioxus-shadcn` 0.9.0 ([dioxus-ui #32](https://github.com/dioxuspress/dioxus-ui/pull/32)). No downstream workaround.
 
 ### FB-23 `Tree` / `TreeItem` missing `min-w-0` clips long sidebar labels without ellipsis
 
 - Component and version — `dioxus-shadcn` 0.8.0 / 0.9.0 and matching `dxui` template, `tree.rs`.
 - Reproduction — Render `<Tree>` inside a fixed-width sidebar (`w-64`) with `<TreeItem>` containing `<span class="truncate">` or `<span class="line-clamp-2">` on long Chinese/English lesson titles. Because `TREE_BASE_CLASS` (`grid`) and `TREE_GROUP_BASE_CLASS` (`grid`) omit `min-w-0` on the grid containers, `li[role="treeitem"]`, and `[data-dxui-tree-row]`, CSS Grid defaults to `min-width: auto` and stretches beyond `w-64`, hard-clipping text at the sidebar edge instead of truncating cleanly.
-- Downstream workaround — Scoped `min-width: 0` rule under `.reading-sidebar` in `assets/css/main.css` (`// dioxus-ui FB-23`) until `dioxus-shadcn` is upgraded.
-- Resolution — Fixed upstream in `dioxus-ui` branch `fix/tree-min-width-truncation` (crate + CLI template + unit test).
+- Downstream workaround — Removed after upgrading to `dioxus-shadcn` 0.10.0 (previously scoped `min-width: 0` rule under `.reading-sidebar` in `assets/css/main.css`).
+- Resolution — Fixed in `dioxus-shadcn` 0.10.0 ([dioxus-ui #34](https://github.com/dioxuspress/dioxus-ui/pull/34), crate + CLI template + unit test).
