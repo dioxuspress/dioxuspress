@@ -39,15 +39,16 @@ fn derive_key_v1() -> [u8; 32] {
   derive_32(b"rustineverything::token-encryption-v1", &crate::session::get_jwt_secret())
 }
 
-/// v2（当前）：优先 `DATA_ENCRYPTION_KEY`，缺省回退 JWT_SECRET 派生并 warn。
+/// Resolve the base secret (`DATA_ENCRYPTION_KEY`, falling back to `JWT_SECRET`)
+/// and derive a 32-byte domain-separated key `SHA256(tag || secret)`.
 ///
-/// 回退语义：未配置独立密钥时加密仍可用（不阻断登录流程），但 v2 与
-/// JWT 密钥仍同源——warn 提醒运维尽早配置。域 tag 不同，v2 密钥不等于 v1。
-fn derive_key_v2() -> [u8; 32] {
+/// Shared across AES-256-GCM token encryption and email OTP HMAC hashing while
+/// keeping cryptographic domains strictly separated by `tag`.
+pub(crate) fn derive_domain_key(tag: &[u8]) -> [u8; 32] {
   match std::env::var("DATA_ENCRYPTION_KEY") {
     Ok(k) if !k.is_empty() => {
       crate::session::assert_not_placeholder("DATA_ENCRYPTION_KEY", &k);
-      key_v2_from(&k)
+      derive_32(tag, &k)
     }
     _ => {
       // 只在首次回退时 warn 一次，避免日志刷屏。
@@ -57,13 +58,22 @@ fn derive_key_v2() -> [u8; 32] {
           "crypto: DATA_ENCRYPTION_KEY 未配置，回退到 JWT_SECRET 派生。建议配置独立密钥以支持分开轮换"
         );
       });
-      key_v2_from(&crate::session::get_jwt_secret())
+      derive_32(tag, &crate::session::get_jwt_secret())
     }
   }
 }
 
+/// v2（当前）：优先 `DATA_ENCRYPTION_KEY`，缺省回退 JWT_SECRET 派生并 warn。
+///
+/// 回退语义：未配置独立密钥时加密仍可用（不阻断登录流程），但 v2 与
+/// JWT 密钥仍同源——warn 提醒运维尽早配置。域 tag 不同，v2 密钥不等于 v1。
+fn derive_key_v2() -> [u8; 32] {
+  derive_domain_key(b"rustineverything::data-encryption-v2")
+}
+
 /// v2 密钥派生本身（不读 env），轮换语义的测试直接用它，避免改写进程级 env
 /// 与并行测试互相干扰。
+#[cfg(test)]
 fn key_v2_from(secret: &str) -> [u8; 32] {
   derive_32(b"rustineverything::data-encryption-v2", secret)
 }

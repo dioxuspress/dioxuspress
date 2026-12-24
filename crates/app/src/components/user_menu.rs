@@ -44,6 +44,9 @@ pub fn UserMenu(user: SessionUser, compact: bool, show_my_topics: bool) -> Eleme
           DropdownContent { class: "w-44",
               DropdownLabel { class: "text-xs font-normal", "{user.nickname}" }
               DropdownSeparator {}
+              if cfg!(feature = "accounts") {
+                  DropdownItem { onclick: move |_| { nav.push("/me/account"); }, "{t(lang(), \"user.account_settings\")}" }
+              }
               if show_my_topics {
                   DropdownItem { onclick: move |_| { nav.push("/me/topics"); }, "{t(lang(), \"user.my_topics\")}" }
               }

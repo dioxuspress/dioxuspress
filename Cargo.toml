@@ -55,6 +55,8 @@ jsonwebtoken = "9"
 tantivy = "0.27"
 tantivy-jieba = "0.19"
 aes-gcm = "0.10"
+# Server-only SMTP transport (rustls + webpki root certs, zero OpenSSL / zero WASM impact)
+lettre = { version = "0.11.23", default-features = false, features = ["builder", "smtp-transport", "hostname", "tokio1-rustls-tls"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 

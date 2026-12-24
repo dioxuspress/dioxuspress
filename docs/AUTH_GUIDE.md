@@ -1,10 +1,42 @@
-# 第三方授权登录接入指南
+# 认证登录接入指南（邮箱验证码 OTP + OAuth）
 
-本站支持 GitHub、Google、Discord、X（Twitter）四种 OAuth 登录。四个 provider 内置在宿主代码里（`crates/core/src/auth/provider.rs`）；`site.json` 决定启用哪些、按什么顺序显示，环境变量提供凭据。
+本站支持**无密码邮箱 6 位验证码（Passwordless Email OTP）**与 **GitHub、Google、Discord、X（Twitter）** 四种 OAuth 登录。所有登录方式均内置在宿主代码里（`crates/core/src/auth/`）；`site.json` 决定启用哪些通道，环境变量提供 SMTP 或 OAuth 凭据。
 
 ---
 
-## 1. 系统架构
+## 0. 邮箱验证码登录（Passwordless OTP）
+
+无需密码存储、无需第三方 OAuth 应用审核，支持新用户自动注册与既有 OAuth 老用户在 `/me/account` 绑定邮箱（共用同一 `user.id`、角色与课程权益）。
+
+### 双门控启用规则
+只有同时满足以下两项时，登录弹窗和 `/me/account` 才会展示邮箱验证表单（仅给审核通知配置 `SMTP_*` 不会意外开放邮箱登录）：
+1. `site.json` 中 `auth.enabled = true` 且 `auth.providers` 包含 `"email"`：
+   ```json
+   {
+     "auth": {
+       "enabled": true,
+       "providers": ["email", "github", "google"]
+     }
+   }
+   ```
+2. `.env` 配置了完整的 `SMTP_*` 环境变量（复用既有发信通道，支持阿里云邮件推送 DirectMail `smtpdm.aliyun.com:465`、腾讯云 SES `smtp.qcloudmail.com:465`、Resend SMTP `smtp.resend.com:465` 及标准企业邮箱）：
+   ```env
+   SMTP_HOST=smtpdm.aliyun.com
+   SMTP_PORT=465
+   SMTP_USERNAME=noreply@mail.example.com
+   SMTP_PASSWORD=your_smtp_password
+   SMTP_FROM="DioxusPress <noreply@mail.example.com>"
+   ```
+   > `SMTP_PORT=465` 使用隐式 TLS，其他端口（如 `587`）自动走 STARTTLS；建议为发信单独配置二级域名（如 `mail.example.com`）并配置 `SPF` / `DKIM` / `DMARC` 记录。
+
+### 内置安全策略
+- 6 位数字验证码由 `OsRng` 生成，数据库仅存域分隔 `HMAC-SHA256` 哈希（从 `DATA_ENCRYPTION_KEY` / `JWT_SECRET` 派生）并常量时间比对，绝不落明文或打印日志；
+- 单邮箱 60 秒冷却、单邮箱 1 小时最多 5 次、单客户端 IP 哈希 1 小时最多 15 次、单码 10 分钟过期、错码 5 次自动锁定、单次原子消费防重放；
+- 首次邮箱注册自动剥离 `@domain`，对纯数字本地部分（如 QQ 号/手机号邮箱）自动脱敏中间位；用户可随时在 `/me/account` 修改昵称、绑定邮箱或一键退出所有设备。
+
+---
+
+## 1. OAuth 系统架构
 
 ```
 用户浏览器                     服务端

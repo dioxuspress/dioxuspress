@@ -68,6 +68,7 @@ absent_pages! {
   TopicsByTag { tag: String },
   TopicDetail { id: i32 },
   MyTopics {},
+  AccountSettings {},
   AdminDashboard {},
   AdminUsers {},
   AdminComments {},
@@ -246,7 +247,9 @@ mod route_def {
         #[route("/topics/:id")]
         TopicDetail { id: i32 },
 
-        // 个人中心：标注管理 / 我的话题
+        // 个人中心：账号设置 / 标注管理 / 我的话题 / 订单
+        #[route("/me/account")]
+        AccountSettings {},
         #[route("/me/annotations")]
         MyAnnotations {},
         #[route("/me/topics")]
@@ -765,6 +768,7 @@ mod tests {
 
   #[test]
   fn admin_routes_parse_including_query_params() {
+    assert_eq!(Route::from_str("/me/account").ok(), Some(Route::AccountSettings {}));
     assert_eq!(Route::from_str("/admin").ok(), Some(Route::AdminDashboard {}));
     assert_eq!(Route::from_str("/admin/users").ok(), Some(Route::AdminUsers {}));
     assert_eq!(Route::from_str("/admin/comments").ok(), Some(Route::AdminComments {}));
