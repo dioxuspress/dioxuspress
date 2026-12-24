@@ -429,10 +429,23 @@ pub(crate) fn email_auth_enabled_with(site_config: &SiteConfig, smtp_ready: bool
 }
 
 /// Dual-gate check for passwordless email OTP authentication:
-/// active only when BOTH `site.json` enables `"email"` AND `SMTP_*` env vars are ready.
+/// active only when BOTH `site.json` enables `"email"` AND `SMTP_*` (plus any
+/// configured `SMTP_CN_*`) env vars are valid.
 #[cfg(feature = "server")]
 pub fn email_auth_enabled(site_config: &SiteConfig) -> bool {
-  email_auth_enabled_with(site_config, crate::mailer::MailerConfig::is_configured())
+  if !is_email_configured_in_site(site_config) {
+    return false;
+  }
+  match crate::mailer::MailerConfig::from_env() {
+    Ok(_) => email_auth_enabled_with(site_config, true),
+    Err(err) => {
+      tracing::warn!(
+        error = %err,
+        "auth: email provider enabled in site.json but SMTP configuration is incomplete or invalid"
+      );
+      false
+    }
+  }
 }
 
 /// site.json `auth.providers` 中列出、且是内置 OAuth provider 的项，按列出顺序。
