@@ -10,6 +10,8 @@ pub mod engines;
 pub mod entities;
 pub mod error;
 pub mod i18n;
+#[cfg(feature = "server")]
+pub mod mailer;
 pub mod session;
 pub mod settings;
 pub mod utils;

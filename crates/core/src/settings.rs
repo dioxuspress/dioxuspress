@@ -494,14 +494,14 @@ impl NavItem {
   }
 }
 
-/// OAuth 第三方授权登录配置（需 `accounts` 特性档位与对应 `*_CLIENT_ID` / `*_CLIENT_SECRET` 环境变量）。
+/// 登录认证配置（支持邮箱 OTP 与 OAuth 第三方授权，需 `accounts` 特性档位及对应 `SMTP_*` / `*_CLIENT_ID` 环境变量）。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct AuthSettings {
   /// 是否开启用户登录入口。
   #[serde(default)]
   pub enabled: bool,
-  /// 启用的内置 provider id（`"github"` / `"google"` / `"discord"` / `"twitter"`），按登录弹窗显示顺序排列。
+  /// 启用的内置登录通道（`"email"` / `"github"` / `"google"` / `"discord"` / `"twitter"`），按登录弹窗显示顺序排列。
   #[serde(default)]
   pub providers: Vec<String>,
 }
@@ -1049,10 +1049,12 @@ pub fn diagnose_site_json(
 
   for provider in &cfg.auth.providers {
     let trimmed = provider.trim();
-    if crate::auth::Provider::from_id(trimmed).is_none() {
+    if trimmed != crate::auth::EMAIL_PROVIDER_ID
+      && crate::auth::Provider::from_id(trimmed).is_none()
+    {
       diags.push(ConfigDiagnostic {
         field: "auth.providers".to_string(),
-        message: format!("unknown OAuth provider {trimmed:?} (ignored)"),
+        message: format!("unknown auth provider {trimmed:?} (ignored)"),
       });
     }
   }
@@ -1535,8 +1537,9 @@ mod tests {
       }
     }
 
-    // 为 AuthSettings.providers 数组元素注入内置 OAuth Provider 枚举
-    let provider_ids: Vec<&str> = crate::auth::Provider::ALL.into_iter().map(|p| p.id()).collect();
+    // 为 AuthSettings.providers 数组元素注入内置登录通道枚举（含 "email" 与 OAuth Providers）
+    let mut provider_ids: Vec<&str> = vec![crate::auth::EMAIL_PROVIDER_ID];
+    provider_ids.extend(crate::auth::Provider::ALL.into_iter().map(|p| p.id()));
     for defs_key in ["$defs", "definitions"] {
       if let Some(items) = obj
         .get_mut(defs_key)
@@ -1642,7 +1645,7 @@ mod tests {
       "og_image": "/images/missing-og.jpg",
       "hero": { "titel": "拼写错误" },
       "modules": { "blog": { "enable": false } },
-      "auth": { "enabled": true, "providers": ["github", "gitlab"] }
+      "auth": { "enabled": true, "providers": ["email", "github", "gitlab"] }
     }"#;
 
     let diags = diagnose_site_json(raw, Some(assets_tmp.path()), Some(content_tmp.path()));
@@ -1655,6 +1658,11 @@ mod tests {
     assert!(fields.contains(&"theme"), "{diags:#?}");
     assert!(fields.contains(&"available_themes"), "{diags:#?}");
     assert!(fields.contains(&"auth.providers"), "{diags:#?}");
+    assert_eq!(
+      diags.iter().filter(|d| d.field == "auth.providers").count(),
+      1,
+      "only gitlab should warn; email and github are built-in: {diags:#?}"
+    );
     assert!(fields.contains(&"og_image"), "{diags:#?}");
     // favicon 在 assets/images 命中、logo 在 content/images 命中，均不应报警
     assert!(!fields.contains(&"favicon"), "{diags:#?}");

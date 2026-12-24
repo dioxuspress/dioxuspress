@@ -8,41 +8,10 @@
 //!
 //! 发信在后台任务里做，失败只记日志：通知丢了不影响提交，内容仍在队列里。
 
-use lettre::message::header::ContentType;
-use lettre::transport::smtp::authentication::Credentials;
-use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+use app_core::mailer::{self, MailerConfig};
 
 /// 邮件里正文快照最多带多少字符。
 const CONTENT_PREVIEW_CHARS: usize = 2000;
-
-struct SmtpConfig {
-  host: String,
-  port: u16,
-  username: String,
-  password: String,
-  from: String,
-  to: String,
-}
-
-impl SmtpConfig {
-  fn from_env() -> Result<Self, String> {
-    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-    let need = |k: &str| var(k).ok_or_else(|| format!("{k} 未设置"));
-    let username = need("SMTP_USERNAME")?;
-    let port = match var("SMTP_PORT") {
-      Some(p) => p.parse().map_err(|_| format!("SMTP_PORT 不是端口号：{p}"))?,
-      None => 465,
-    };
-    Ok(Self {
-      host: need("SMTP_HOST")?,
-      port,
-      password: need("SMTP_PASSWORD")?,
-      from: var("SMTP_FROM").unwrap_or_else(|| username.clone()),
-      to: need("MODERATION_NOTIFY_EMAIL")?,
-      username,
-    })
-  }
-}
 
 /// 一条待审内容的摘要，邮件只用这些字段。
 pub struct PendingItem {
@@ -75,26 +44,15 @@ fn render(item: &PendingItem, base_url: &str) -> (String, String) {
 }
 
 async fn send(item: PendingItem) -> Result<(), String> {
-  let cfg = SmtpConfig::from_env()?;
+  let to = std::env::var("MODERATION_NOTIFY_EMAIL")
+    .ok()
+    .map(|v| v.trim().to_string())
+    .filter(|v| !v.is_empty())
+    .ok_or_else(|| "MODERATION_NOTIFY_EMAIL 未设置".to_string())?;
+  let cfg = MailerConfig::from_env()?;
   let base_url = std::env::var("BASE_URL").unwrap_or_default();
   let (subject, body) = render(&item, &base_url);
-  let message = Message::builder()
-    .from(cfg.from.parse().map_err(|e| format!("SMTP_FROM: {e}"))?)
-    .to(cfg.to.parse().map_err(|e| format!("MODERATION_NOTIFY_EMAIL: {e}"))?)
-    .subject(subject)
-    .header(ContentType::TEXT_PLAIN)
-    .body(body)
-    .map_err(|e| e.to_string())?;
-  let builder = if cfg.port == 465 {
-    AsyncSmtpTransport::<Tokio1Executor>::relay(&cfg.host)
-  } else {
-    AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.host)
-  }
-  .map_err(|e| e.to_string())?;
-  let mailer =
-    builder.port(cfg.port).credentials(Credentials::new(cfg.username, cfg.password)).build();
-  mailer.send(message).await.map_err(|e| e.to_string())?;
-  Ok(())
+  mailer::send_text(&cfg, &to, &subject, body).await
 }
 
 /// 后台发通知邮件；不等结果。

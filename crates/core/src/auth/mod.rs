@@ -1,10 +1,15 @@
 #[cfg(feature = "server")]
 pub mod crypto;
+#[cfg(feature = "server")]
+pub mod email;
 pub mod provider;
+
+/// Built-in passwordless email OTP provider id used in `site.json::auth.providers`
+/// and `user_identities.provider`.
+pub const EMAIL_PROVIDER_ID: &str = "email";
 
 #[cfg(feature = "server")]
 use crate::entities::{user, user_identity};
-#[cfg(feature = "server")]
 use crate::settings::SiteConfig;
 #[cfg(feature = "server")]
 use chrono::Utc;
@@ -352,60 +357,95 @@ impl AuthService {
     nickname: String,
     avatar_url: Option<String>,
   ) -> crate::error::AppResult<user::Model> {
-    let identity = user_identity::Entity::find()
-      .filter(user_identity::Column::Provider.eq(provider))
-      .filter(user_identity::Column::ProviderUid.eq(&uid))
-      .one(db)
-      .await?;
-
-    if let Some(ident) = identity {
-      let user = user::Entity::find_by_id(ident.user_id).one(db).await?.ok_or("找不到关联用户")?;
-      if user.is_banned() {
-        tracing::warn!(user_id = user.id, provider, "auth: blocked login for banned user");
-        return Err(crate::error::AppError::auth(ACCOUNT_BANNED_ERROR_CODE));
-      }
-      Ok(user)
-    } else {
-      // 事务包裹：user 与 user_identity 要么同时成功要么同时回滚，避免孤儿 user
-      let txn = db.begin().await?;
-
-      let new_user = user::ActiveModel {
-        nickname: Set(nickname),
-        avatar_url: Set(avatar_url),
-        role: Set("member".to_string()),
-        created_at: Set(Utc::now().fixed_offset()),
-        updated_at: Set(Utc::now().fixed_offset()),
-        ..Default::default()
-      };
-      let user_res = user::Entity::insert(new_user).exec(&txn).await?;
-
-      let new_ident = user_identity::ActiveModel {
-        user_id: Set(user_res.last_insert_id),
-        provider: Set(provider.to_string()),
-        provider_uid: Set(uid),
-        created_at: Set(Utc::now().fixed_offset()),
-        ..Default::default()
-      };
-      user_identity::Entity::insert(new_ident).exec(&txn).await?;
-
-      let user_final = user::Entity::find_by_id(user_res.last_insert_id)
-        .one(&txn)
-        .await?
-        .ok_or("无法获取新用户")?;
-
-      txn.commit().await?;
-      Ok(user_final)
-    }
+    sync_user_identity(db, provider, uid, nickname, avatar_url).await
   }
 }
 
-/// site.json `auth.providers` 中列出、且是内置 provider 的项，按列出顺序。
-/// `auth.enabled = false` 时为空；未知 id 记日志后忽略。
+/// Shared user-identity lookup/creation transaction used by both OAuth callback
+/// and passwordless email OTP login. Enforces `is_banned()` blocking and atomic
+/// `users` + `user_identities` insertion.
+#[cfg(feature = "server")]
+pub(crate) async fn sync_user_identity(
+  db: &DatabaseConnection,
+  provider: &str,
+  uid: String,
+  nickname: String,
+  avatar_url: Option<String>,
+) -> crate::error::AppResult<user::Model> {
+  let identity = user_identity::Entity::find()
+    .filter(user_identity::Column::Provider.eq(provider))
+    .filter(user_identity::Column::ProviderUid.eq(&uid))
+    .one(db)
+    .await?;
+
+  if let Some(ident) = identity {
+    let user = user::Entity::find_by_id(ident.user_id).one(db).await?.ok_or("找不到关联用户")?;
+    if user.is_banned() {
+      tracing::warn!(user_id = user.id, provider, "auth: blocked login for banned user");
+      return Err(crate::error::AppError::auth(ACCOUNT_BANNED_ERROR_CODE));
+    }
+    Ok(user)
+  } else {
+    // 事务包裹：user 与 user_identity 要么同时成功要么同时回滚，避免孤儿 user
+    let txn = db.begin().await?;
+
+    let new_user = user::ActiveModel {
+      nickname: Set(nickname),
+      avatar_url: Set(avatar_url),
+      role: Set("member".to_string()),
+      created_at: Set(Utc::now().fixed_offset()),
+      updated_at: Set(Utc::now().fixed_offset()),
+      ..Default::default()
+    };
+    let user_res = user::Entity::insert(new_user).exec(&txn).await?;
+
+    let new_ident = user_identity::ActiveModel {
+      user_id: Set(user_res.last_insert_id),
+      provider: Set(provider.to_string()),
+      provider_uid: Set(uid),
+      created_at: Set(Utc::now().fixed_offset()),
+      ..Default::default()
+    };
+    user_identity::Entity::insert(new_ident).exec(&txn).await?;
+
+    let user_final =
+      user::Entity::find_by_id(user_res.last_insert_id).one(&txn).await?.ok_or("无法获取新用户")?;
+
+    txn.commit().await?;
+    Ok(user_final)
+  }
+}
+
+/// Whether `site.json` enables `"email"` in `auth.providers`.
+pub fn is_email_configured_in_site(site_config: &SiteConfig) -> bool {
+  site_config.auth.enabled
+    && site_config.auth.providers.iter().any(|id| id.trim() == EMAIL_PROVIDER_ID)
+}
+
+/// Pure dual-gate evaluator (extracted for deterministic unit testing).
+#[cfg(feature = "server")]
+pub(crate) fn email_auth_enabled_with(site_config: &SiteConfig, smtp_ready: bool) -> bool {
+  is_email_configured_in_site(site_config) && smtp_ready
+}
+
+/// Dual-gate check for passwordless email OTP authentication:
+/// active only when BOTH `site.json` enables `"email"` AND `SMTP_*` env vars are ready.
+#[cfg(feature = "server")]
+pub fn email_auth_enabled(site_config: &SiteConfig) -> bool {
+  email_auth_enabled_with(site_config, crate::mailer::MailerConfig::is_configured())
+}
+
+/// site.json `auth.providers` 中列出、且是内置 OAuth provider 的项，按列出顺序。
+/// `auth.enabled = false` 时为空；`"email"` 由邮箱 OTP 通道处理（不报未知告警）；其余未知 id 记日志后忽略。
 #[cfg(feature = "server")]
 pub fn enabled_providers(site_config: &SiteConfig) -> impl Iterator<Item = Provider> + '_ {
   let ids = if site_config.auth.enabled { site_config.auth.providers.as_slice() } else { &[] };
   ids.iter().filter_map(|id| {
-    let provider = Provider::from_id(id);
+    let trimmed = id.trim();
+    if trimmed == EMAIL_PROVIDER_ID {
+      return None;
+    }
+    let provider = Provider::from_id(trimmed);
     if provider.is_none() {
       tracing::warn!(provider = %id, "auth: unknown provider in site.json, ignoring");
     }
@@ -461,15 +501,26 @@ mod tests {
     site
   }
 
-  /// 只有 site.json 列出的内置 provider 能登录；未知 id（旧配置里的自定义插件）被忽略。
+  /// 只有 site.json 列出的内置 OAuth provider 进入跳转列表；`"email"` 与未知 id 均被过滤。
   #[test]
   fn enabled_providers_follow_site_json_order_and_skip_unknown_ids() {
-    let site = site_with_providers(true, &["twitter", "myplatform", "github"]);
+    let site = site_with_providers(true, &["email", "twitter", "myplatform", "github"]);
     let ids: Vec<&str> = enabled_providers(&site).map(Provider::id).collect();
     assert_eq!(ids, ["twitter", "github"]);
+    assert!(is_email_configured_in_site(&site));
 
-    let disabled = site_with_providers(false, &["github"]);
+    let disabled = site_with_providers(false, &["email", "github"]);
     assert_eq!(enabled_providers(&disabled).count(), 0);
+    assert!(!is_email_configured_in_site(&disabled));
+
+    let oauth_only = site_with_providers(true, &["github"]);
+    assert!(!is_email_configured_in_site(&oauth_only));
+
+    // Dual-gate truth table: requires site.json auth.enabled + "email" + SMTP_* ready
+    assert!(email_auth_enabled_with(&site, true));
+    assert!(!email_auth_enabled_with(&site, false));
+    assert!(!email_auth_enabled_with(&disabled, true));
+    assert!(!email_auth_enabled_with(&oauth_only, true));
   }
 
   /// SEC-04：错误响应体也是合法 JSON，不检查状态就会被当成 profile 交给插件。

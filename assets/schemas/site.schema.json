@@ -54,7 +54,7 @@
       "type": "object"
     },
     "AuthSettings": {
-      "description": "OAuth 第三方授权登录配置（需 `accounts` 特性档位与对应 `*_CLIENT_ID` / `*_CLIENT_SECRET` 环境变量）。",
+      "description": "登录认证配置（支持邮箱 OTP 与 OAuth 第三方授权，需 `accounts` 特性档位及对应 `SMTP_*` / `*_CLIENT_ID` 环境变量）。",
       "properties": {
         "enabled": {
           "default": false,
@@ -63,9 +63,10 @@
         },
         "providers": {
           "default": [],
-          "description": "启用的内置 provider id（`\"github\"` / `\"google\"` / `\"discord\"` / `\"twitter\"`），按登录弹窗显示顺序排列。",
+          "description": "启用的内置登录通道（`\"email\"` / `\"github\"` / `\"google\"` / `\"discord\"` / `\"twitter\"`），按登录弹窗显示顺序排列。",
           "items": {
             "enum": [
+              "email",
               "github",
               "google",
               "discord",

@@ -40,6 +40,7 @@ mod m20261020_000009_order_product;
 mod m20261029_000010_pending_review;
 mod m20261128_000011_perf_indexes;
 mod m20261223_000012_users_ban;
+mod m20261224_000013_email_otp;
 
 pub struct Migrator;
 
@@ -59,6 +60,7 @@ impl MigratorTrait for Migrator {
       Box::new(m20261029_000010_pending_review::Migration),
       Box::new(m20261128_000011_perf_indexes::Migration),
       Box::new(m20261223_000012_users_ban::Migration),
+      Box::new(m20261224_000013_email_otp::Migration),
     ]
   }
 }
@@ -85,6 +87,7 @@ mod tests {
         "m20261029_000010_pending_review".to_string(),
         "m20261128_000011_perf_indexes".to_string(),
         "m20261223_000012_users_ban".to_string(),
+        "m20261224_000013_email_otp".to_string(),
       ]
     );
   }
