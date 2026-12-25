@@ -483,6 +483,7 @@ podcast.loading = 加载中…
 podcast.featured = 推荐播客
 podcast.no_audio = 本期音频暂未上线
 podcast.no_results = 没有匹配该标签的节目
+podcast.read_source = 查看关联原文 →
 
 # docs layout & breadcrumbs
 nav.docs = 文档

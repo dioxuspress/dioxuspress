@@ -483,6 +483,7 @@ podcast.loading = Loading…
 podcast.featured = Featured Podcast
 podcast.no_audio = Audio for this episode is not available yet
 podcast.no_results = No episodes match this tag
+podcast.read_source = Read related article →
 
 # docs layout & breadcrumbs
 nav.docs = Docs

@@ -68,6 +68,13 @@ async fn collect_detail_paths(is_on: impl Fn(&str) -> bool) -> Vec<(String, Opti
     let cases = module_cases::server::list_cases(None, None, None).await.unwrap_or_default();
     paths.extend(cases.into_iter().map(|c| (format!("/case/{}", c.slug), None)));
   }
+  if is_on("podcast") {
+    let episodes = module_podcast::server::list_episodes().await.unwrap_or_default();
+    paths.extend(episodes.into_iter().map(|e| {
+      let lastmod = (!e.date.is_empty()).then_some(e.date);
+      (format!("/podcast/{}", e.slug), lastmod)
+    }));
+  }
   #[cfg(feature = "course")]
   if is_on("course") {
     let courses = module_course::server::list_courses().await.unwrap_or_default();
@@ -544,6 +551,7 @@ mod tests {
 
     let paths = collect_detail_paths(|_| true).await;
     let courses = if cfg!(feature = "course") { count_dirs("courses") } else { 0 };
+    let podcasts = module_podcast::server::list_episodes().await.unwrap_or_default().len();
     let open_lessons = paths
       .iter()
       .filter(|(p, _)| p.starts_with("/course/") && p.matches('/').count() == 4)
@@ -552,7 +560,7 @@ mod tests {
     assert!(paths.iter().filter(|(p, _)| p.starts_with("/docs/")).all(|(_, m)| m.is_some()));
     assert_eq!(
       paths.len(),
-      docs + en_docs + en_index_entry + count_dirs("cases") + courses + open_lessons
+      docs + en_docs + en_index_entry + count_dirs("cases") + podcasts + courses + open_lessons
     );
     // G6：示例付费课程只有第一课是试看。
     if cfg!(feature = "course") {

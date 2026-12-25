@@ -339,7 +339,17 @@ fn probe_source_stamp(path: &str) -> u128 {
       dir_stamp
     }
   } else if path == "/podcast" || path.starts_with("/podcast/") {
-    mtime_nanos(&podcasts_root)
+    let dir_stamp = mtime_nanos(&podcasts_root);
+    if let Some(slug) = path.strip_prefix("/podcast/").filter(|s| app_core::utils::is_safe_slug(s))
+    {
+      let leaf_stamp = max_mtime_in([
+        podcasts_root.join(slug).join("episode.yaml"),
+        podcasts_root.join(slug).join("episode.yml"),
+      ]);
+      dir_stamp.wrapping_mul(1_000_003) ^ leaf_stamp
+    } else {
+      dir_stamp
+    }
   } else if path == "/about" {
     let pages_dir = crate::server::active_about_pages_dir();
     let dir_stamp = mtime_nanos(&pages_dir);
@@ -707,6 +717,7 @@ mod tests {
     assert_eq!(classify_path("/blog/welcome"), RouteClass::AnonymousReadOnly);
     assert_eq!(classify_path("/case/demo"), RouteClass::AnonymousReadOnly);
     assert_eq!(classify_path("/podcast"), RouteClass::AnonymousReadOnly);
+    assert_eq!(classify_path("/podcast/ai-deep-dive"), RouteClass::AnonymousReadOnly);
     assert_eq!(classify_path("/sitemap.xml"), RouteClass::AnonymousReadOnly);
     assert_eq!(classify_path("/feed.xml"), RouteClass::AnonymousReadOnly);
 
