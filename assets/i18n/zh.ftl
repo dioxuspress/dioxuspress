@@ -469,20 +469,24 @@ forum.ref_note = 本话题将关联以上原文
 forum.topics_under_tag = 个话题
 
 # podcast（2026-11-05 从模块内 match 表迁入）
-podcast.title = Rust 深度播客
+podcast.title = 深度播客
 podcast.subtitle = 探索技术边界，聆听思维回响
 podcast.more = 节目列表
 podcast.guest = 嘉宾
 podcast.empty = 暂无节目
 podcast.all = 全部
+podcast.categories = 节目分类
 podcast.filter = 标签筛选
+podcast.more_tags = 展开更多
+podcast.fewer_tags = 收起标签
+podcast.clear_filters = 重置筛选
 podcast.prev = 上一页
 podcast.next = 下一页
 podcast.not_found = 找不到该播客节目
 podcast.loading = 加载中…
 podcast.featured = 推荐播客
 podcast.no_audio = 本期音频暂未上线
-podcast.no_results = 没有匹配该标签的节目
+podcast.no_results = 没有匹配当前筛选条件的节目
 podcast.read_source = 查看关联原文 →
 
 # docs layout & breadcrumbs

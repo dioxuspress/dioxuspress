@@ -469,20 +469,24 @@ forum.ref_note = This topic will be linked to the content above
 forum.topics_under_tag = topics under this tag
 
 # podcast
-podcast.title = Rust Deep Podcast
+podcast.title = Deep Podcast
 podcast.subtitle = Explore the frontiers of technology, listen to ideas that resonate
 podcast.more = Episodes
 podcast.guest = Guest
 podcast.empty = No episodes yet
 podcast.all = All
+podcast.categories = Categories
 podcast.filter = Filter by tag
+podcast.more_tags = More tags
+podcast.fewer_tags = Fewer tags
+podcast.clear_filters = Clear filters
 podcast.prev = Previous page
 podcast.next = Next page
 podcast.not_found = Podcast episode not found
 podcast.loading = Loading…
 podcast.featured = Featured Podcast
 podcast.no_audio = Audio for this episode is not available yet
-podcast.no_results = No episodes match this tag
+podcast.no_results = No episodes match the current filters
 podcast.read_source = Read related article →
 
 # docs layout & breadcrumbs
