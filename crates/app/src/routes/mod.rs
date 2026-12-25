@@ -219,6 +219,8 @@ mod route_def {
 
         #[route("/podcast")]
         Podcast {},
+        #[route("/podcast/:slug")]
+        PodcastEpisode { slug: String },
 
         #[route("/about")]
         About {},
@@ -752,6 +754,16 @@ pub fn Podcast() -> Element {
   }
 }
 
+#[component]
+pub fn PodcastEpisode(slug: String) -> Element {
+  let source = format!("/podcast/{slug}");
+  rsx! {
+      ModuleGate { id: "podcast".to_string(),
+          PodcastPage { initial_slug: Some(slug), footer: tip_jar(source) }
+      }
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use std::str::FromStr;
@@ -782,6 +794,11 @@ mod tests {
     assert_eq!(
       Route::from_str("/admin/moderation/settings").ok(),
       Some(Route::AdminModerationSettings {})
+    );
+    assert_eq!(Route::from_str("/podcast").ok(), Some(Route::Podcast {}));
+    assert_eq!(
+      Route::from_str("/podcast/ai-deep-dive").ok(),
+      Some(Route::PodcastEpisode { slug: "ai-deep-dive".to_string() })
     );
   }
 }

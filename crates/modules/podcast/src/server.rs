@@ -20,6 +20,12 @@ pub struct Episode {
   pub guest: Option<String>,
   #[serde(default)]
   pub tags: Vec<String>,
+  /// Optional cross-link URL (safe site-relative `/...` path or external `https://...` URL).
+  #[serde(default)]
+  pub link_url: Option<String>,
+  /// Optional CTA label for `link_url`; falls back to i18n `podcast.read_source` when omitted.
+  #[serde(default)]
+  pub link_label: Option<String>,
 }
 
 /// YAML frontmatter 文件中的字段
@@ -42,6 +48,10 @@ struct EpisodeMeta {
   guest: Option<String>,
   #[serde(default)]
   tags: Vec<String>,
+  #[serde(default)]
+  link_url: Option<String>,
+  #[serde(default)]
+  link_label: Option<String>,
 }
 
 /// 自动探测 podcasts 资产根目录（优先 `$CONTENT_DIR/podcasts`，回退 `assets/podcasts`）
@@ -126,6 +136,25 @@ fn resolve_audio_url(slug: &str, dir: &std::path::Path, audio_url: &str) -> Opti
   find_audio_file(dir).map(|f| format!("/podcasts/{}/{}", slug, f))
 }
 
+/// Validate an optional episode cross-link URL: allow only internal paths starting with `/`
+/// (rejecting protocol-relative `//`) or external `https://` URLs without whitespace/controls.
+#[cfg(feature = "server")]
+fn clean_link_url(raw: Option<String>) -> Option<String> {
+  let trimmed = raw?.trim().to_string();
+  if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    return None;
+  }
+  let valid_internal = trimmed.starts_with('/') && !trimmed.starts_with("//");
+  let valid_https =
+    trimmed.strip_prefix("https://").is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'));
+  (valid_internal || valid_https).then_some(trimmed)
+}
+
+#[cfg(feature = "server")]
+fn clean_opt(raw: Option<String>) -> Option<String> {
+  raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 /// server-only: 从某个节目目录读取 Episode（优先读 YAML，否则仅从音频文件推断）
 #[cfg(feature = "server")]
 pub fn read_episode_from_dir(dir: &std::path::Path) -> Option<Episode> {
@@ -148,6 +177,8 @@ pub fn read_episode_from_dir(dir: &std::path::Path) -> Option<Episode> {
     let url = resolve_audio_url(&slug, dir, &meta.audio_url);
 
     let id = if meta.id != 0 { meta.id } else { slug_to_id(&slug) };
+    let link_url = clean_link_url(meta.link_url);
+    let link_label = link_url.as_ref().and_then(|_| clean_opt(meta.link_label));
 
     Some(Episode {
       id,
@@ -159,6 +190,8 @@ pub fn read_episode_from_dir(dir: &std::path::Path) -> Option<Episode> {
       url,
       guest: meta.guest,
       tags: meta.tags,
+      link_url,
+      link_label,
     })
   } else {
     // === 仅有音频文件，无 YAML：推断元数据 ===
@@ -183,6 +216,8 @@ pub fn read_episode_from_dir(dir: &std::path::Path) -> Option<Episode> {
       url,
       guest: None,
       tags: vec![],
+      link_url: None,
+      link_label: None,
     })
   }
 }
@@ -478,10 +513,45 @@ mod tests {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("ep");
     write_yaml(&dir,
-            "id: 1\ntitle: T\nduration: \"5:00\"\ndate: 2024-01-01\naudio_url: a.mp3\nguest: Alice\ntags: [rust, ai]\n");
+            "id: 1\ntitle: T\nduration: \"5:00\"\ndate: 2024-01-01\naudio_url: a.mp3\nguest: Alice\ntags: [rust, ai]\nlink_url: /blog/welcome\nlink_label: Read post →\n");
     let ep = read_episode_from_dir(&dir).unwrap();
     assert_eq!(ep.guest, Some("Alice".to_string()));
     assert_eq!(ep.tags, vec!["rust", "ai"]);
+    assert_eq!(ep.link_url.as_deref(), Some("/blog/welcome"));
+    assert_eq!(ep.link_label.as_deref(), Some("Read post →"));
+  }
+
+  #[test]
+  fn test_episode_link_url_validation() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("ep-https");
+    write_yaml(&dir, "id: 2\ntitle: T\ndate: 2024-01-01\nlink_url: https://example.com/paper\n");
+    let ep = read_episode_from_dir(&dir).unwrap();
+    assert_eq!(ep.link_url.as_deref(), Some("https://example.com/paper"));
+    assert_eq!(ep.link_label, None);
+
+    for unsafe_url in [
+      "javascript:alert(1)",
+      "//evil.example/phish",
+      "http://insecure.example/x",
+      "https://",
+      "https:///bad",
+      "data:text/html,<script>",
+      "/path with spaces",
+      "relative/path",
+    ] {
+      let bad_dir = tmp.path().join("ep-bad");
+      write_yaml(
+        &bad_dir,
+        &format!(
+          "id: 3\ntitle: T\ndate: 2024-01-01\nlink_url: \"{}\"\nlink_label: \"Ignored\"\n",
+          unsafe_url
+        ),
+      );
+      let bad = read_episode_from_dir(&bad_dir).unwrap();
+      assert_eq!(bad.link_url, None, "unsafe link must be rejected: {unsafe_url}");
+      assert_eq!(bad.link_label, None, "label must be cleared when link is rejected: {unsafe_url}");
+    }
   }
 
   #[test]

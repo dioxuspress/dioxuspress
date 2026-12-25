@@ -43,18 +43,25 @@ fn LocalSectionTitle(title: String, subtitle: Option<String>) -> Element {
 
 const PAGE_SIZE: usize = 8;
 
+/// Resolve the active episode from user selection, route deep-link slug, or first item.
+fn resolve_active_episode<'a>(
+  episodes: &'a [Episode],
+  selected_id: Option<i32>,
+  initial_slug: Option<&str>,
+) -> Option<&'a Episode> {
+  selected_id
+    .and_then(|id| episodes.iter().find(|e| e.id == id))
+    .or_else(|| initial_slug.and_then(|slug| episodes.iter().find(|e| e.slug == slug)))
+    .or_else(|| episodes.first())
+}
+
 /// Podcast 主页面。节目来自 `assets/podcasts/`（SEO 内容），经 `use_server_future`
 /// 服务端预取并随 SSR HTML 下发（O6，理由同 B6 对内容页的结论）。
-/// `footer` 由 app 注入（如打赏卡片），放在节目列表之后。
+/// `initial_slug` 用于 `/podcast/:slug` 深链直达指定单集；`footer` 由 app 注入（如打赏卡片）。
 #[component]
-pub fn PodcastPage(footer: Element) -> Element {
+pub fn PodcastPage(#[props(default)] initial_slug: Option<String>, footer: Element) -> Element {
   let lang = use_language_ctx();
   rsx! {
-      widgets::PageMeta {
-          title: t(lang, "podcast.title").to_string(),
-          description: t(lang, "podcast.subtitle").to_string(),
-          path: "/podcast".to_string(),
-      }
       section { class: "py-12 bg-[var(--color-bg)] transition-colors duration-300",
           LocalContainer {
               LocalSectionTitle {
@@ -67,7 +74,7 @@ pub fn PodcastPage(footer: Element) -> Element {
                           Spinner { size: SpinnerSize::Lg, class: "border-t-primary" }
                       }
                   },
-                  PodcastBody {}
+                  PodcastBody { initial_slug }
               }
               div { class: "mx-auto max-w-2xl", {footer} }
           }
@@ -75,21 +82,34 @@ pub fn PodcastPage(footer: Element) -> Element {
   }
 }
 
-/// 播放器 + 标签筛选 + 节目列表。未手动选择时默认第一期（不自动播放），
+/// 播放器 + 标签筛选 + 节目列表。未手动选择时优先命中 `initial_slug` 深链，否则默认第一期（不自动播放），
 /// 这样 SSR HTML 里就有当前节目。
 #[component]
-fn PodcastBody() -> Element {
+fn PodcastBody(#[props(default)] initial_slug: Option<String>) -> Element {
   let lang = use_language_ctx();
   let episodes_res =
     use_server_future(|| async move { list_episodes().await.unwrap_or_default() })?;
   let episodes: Vec<Episode> = episodes_res().unwrap_or_default();
-  let mut selected_id = use_signal::<Option<i32>>(|| None);
+  // Scope manual selection to the active route slug so SPA navigation to another `/podcast/:slug` resets cleanly.
+  let mut selected = use_signal::<Option<(Option<String>, i32)>>(|| None);
   let mut is_playing = use_signal(|| false);
   let mut active_tag = use_signal::<Option<String>>(|| None);
-  let mut current_page = use_signal(|| 0usize);
-  let current_episode: Option<Episode> = selected_id()
-    .and_then(|id| episodes.iter().find(|e| e.id == id).cloned())
-    .or_else(|| episodes.first().cloned());
+  let mut current_page = use_signal::<Option<usize>>(|| None);
+
+  let selected_id = selected().and_then(|(slug_ctx, id)| (slug_ctx == initial_slug).then_some(id));
+  let matched_initial =
+    initial_slug.as_deref().and_then(|slug| episodes.iter().find(|e| e.slug == slug));
+  let current_episode: Option<Episode> =
+    resolve_active_episode(&episodes, selected_id, initial_slug.as_deref()).cloned();
+
+  let (meta_title, meta_desc, meta_path) = match matched_initial {
+    Some(ep) => (
+      format!("{} · {}", ep.title, t(lang, "podcast.title")),
+      if ep.description.is_empty() { t(lang, "podcast.subtitle") } else { ep.description.clone() },
+      format!("/podcast/{}", ep.slug),
+    ),
+    None => (t(lang, "podcast.title"), t(lang, "podcast.subtitle"), "/podcast".to_string()),
+  };
 
   // 汇总所有 tag（有序去重）
   let all_tags: Vec<String> = {
@@ -108,13 +128,23 @@ fn PodcastBody() -> Element {
     None => episodes.clone(),
   };
 
-  // 分页计算（tag 变化时自动限定页码范围）
+  // 分页计算（深链命中第 N 页时默认落在该页，tag 变化时自动限定页码范围）
   let total_pages = filtered.len().div_ceil(PAGE_SIZE).max(1);
-  let safe_page = current_page().min(total_pages - 1);
+  let default_page = current_episode
+    .as_ref()
+    .and_then(|ep| filtered.iter().position(|e| e.id == ep.id))
+    .map(|idx| idx / PAGE_SIZE)
+    .unwrap_or(0);
+  let safe_page = current_page().unwrap_or(default_page).min(total_pages - 1);
   let paged: Vec<Episode> =
     filtered.iter().skip(safe_page * PAGE_SIZE).take(PAGE_SIZE).cloned().collect();
 
   rsx! {
+              widgets::PageMeta {
+                  title: meta_title,
+                  description: meta_desc,
+                  path: meta_path,
+              }
               match current_episode {
                   None => rsx! {
                       Empty { class: "py-20", EmptyDescription { "{t(lang, \"podcast.empty\")}" } }
@@ -157,8 +187,10 @@ fn PodcastBody() -> Element {
                                       div { class: "mt-8",
                                           if let Some(ref url) = active.url {
                                               audio {
+                                                  key: "{active.slug}",
                                                   class: "w-full focus:outline-none",
                                                   controls: true,
+                                                  preload: "metadata",
                                                   src: "{url}",
                                                   onplay: move |_| is_playing.set(true),
                                                   onpause: move |_| is_playing.set(false),
@@ -166,6 +198,26 @@ fn PodcastBody() -> Element {
                                               }
                                           } else {
                                               p { class: "text-sm text-slate-400", "{t(lang, \"podcast.no_audio\")}" }
+                                          }
+                                      }
+                                      if let Some(ref link_url) = active.link_url {
+                                          {
+                                              let is_external = link_url.starts_with("https://");
+                                              let label = active
+                                                  .link_label
+                                                  .clone()
+                                                  .unwrap_or_else(|| t(lang, "podcast.read_source"));
+                                              rsx! {
+                                                  div { class: "mt-6 pt-5 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3",
+                                                      a {
+                                                          href: "{link_url}",
+                                                          target: if is_external { Some("_blank") } else { None },
+                                                          rel: if is_external { Some("noopener noreferrer") } else { None },
+                                                          class: "inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:opacity-90 transition-opacity",
+                                                          "{label}"
+                                                      }
+                                                  }
+                                              }
                                           }
                                       }
                                   }
@@ -185,7 +237,10 @@ fn PodcastBody() -> Element {
                                                   button {
                                                       r#type: "button",
                                                       "aria-pressed": is_all.to_string(),
-                                                      onclick: move |_| active_tag.set(None),
+                                                      onclick: move |_| {
+                                                          active_tag.set(None);
+                                                          current_page.set(Some(0));
+                                                      },
                                                       class: tag_chip_class(is_all),
                                                       "{t(lang, \"podcast.all\")}"
                                                       span { class: "opacity-60", "{episodes.len()}" }
@@ -204,7 +259,10 @@ fn PodcastBody() -> Element {
                                                           key: "{t}",
                                                           r#type: "button",
                                                           "aria-pressed": is_active.to_string(),
-                                                          onclick: move |_| active_tag.set(Some(t.clone())),
+                                                          onclick: move |_| {
+                                                              active_tag.set(Some(t.clone()));
+                                                              current_page.set(Some(0));
+                                                          },
                                                           class: tag_chip_class(is_active),
                                                           "#{t2}"
                                                           span { class: "opacity-60", "{count}" }
@@ -239,12 +297,13 @@ fn PodcastBody() -> Element {
                                   for episode in paged.iter() {
                                       {
                                           let ep_id = episode.id;
+                                          let click_slug = initial_slug.clone();
                                           let active_id = active.id;
                                           let is_active_ep = active_id == episode.id;
                                           rsx! {
                                               button {
                                                   key: "{episode.id}",
-                                                  onclick: move |_| selected_id.set(Some(ep_id)),
+                                                  onclick: move |_| selected.set(Some((click_slug.clone(), ep_id))),
                                                   class: format_args!(
                                                       "w-full text-left px-5 py-4 transition-all {}",
                                                       if is_active_ep {
@@ -285,7 +344,7 @@ fn PodcastBody() -> Element {
                                           size: ButtonSize::Sm,
                                           disabled: safe_page == 0,
                                           "aria-label": t(lang, "podcast.prev"),
-                                          onclick: move |_| { if current_page() > 0 { current_page.set(current_page() - 1); } },
+                                          onclick: move |_| { if safe_page > 0 { current_page.set(Some(safe_page - 1)); } },
                                           "←"
                                       }
                                       span { class: "text-xs text-slate-400 tabular-nums",
@@ -296,7 +355,7 @@ fn PodcastBody() -> Element {
                                           size: ButtonSize::Sm,
                                           disabled: safe_page + 1 >= total_pages,
                                           "aria-label": t(lang, "podcast.next"),
-                                          onclick: move |_| { if current_page() + 1 < total_pages { current_page.set(current_page() + 1); } },
+                                          onclick: move |_| { if safe_page + 1 < total_pages { current_page.set(Some(safe_page + 1)); } },
                                           "→"
                                       }
                                   }
@@ -338,5 +397,45 @@ pub fn PodcastCard(id: i32) -> Element {
             "{t(lang, \"podcast.loading\")}"
         }
     },
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn ep(id: i32, slug: &str) -> Episode {
+    Episode {
+      id,
+      slug: slug.to_string(),
+      title: slug.to_string(),
+      description: String::new(),
+      duration: String::new(),
+      date: "2026-12-25".to_string(),
+      url: None,
+      guest: None,
+      tags: vec![],
+      link_url: None,
+      link_label: None,
+    }
+  }
+
+  #[test]
+  fn resolves_episode_by_selection_then_deeplink_then_first() {
+    let eps = vec![ep(3, "ep-3"), ep(2, "ep-2"), ep(1, "ep-1")];
+    assert_eq!(resolve_active_episode(&eps, None, None).map(|e| e.slug.as_str()), Some("ep-3"));
+    assert_eq!(
+      resolve_active_episode(&eps, None, Some("ep-2")).map(|e| e.slug.as_str()),
+      Some("ep-2")
+    );
+    assert_eq!(
+      resolve_active_episode(&eps, Some(1), Some("ep-2")).map(|e| e.slug.as_str()),
+      Some("ep-1")
+    );
+    assert_eq!(
+      resolve_active_episode(&eps, None, Some("missing")).map(|e| e.slug.as_str()),
+      Some("ep-3")
+    );
+    assert!(resolve_active_episode(&[], None, Some("ep-1")).is_none());
   }
 }
