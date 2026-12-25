@@ -18,6 +18,9 @@ pub struct Episode {
   pub url: Option<String>,
   #[serde(default)]
   pub guest: Option<String>,
+  /// Optional top-level series/category label (e.g., "Paper Deep Dive", "Engineering").
+  #[serde(default)]
+  pub category: Option<String>,
   #[serde(default)]
   pub tags: Vec<String>,
   /// Optional cross-link URL (safe site-relative `/...` path or external `https://...` URL).
@@ -46,6 +49,8 @@ struct EpisodeMeta {
   audio_url: String,
   #[serde(default)]
   guest: Option<String>,
+  #[serde(default)]
+  category: Option<String>,
   #[serde(default)]
   tags: Vec<String>,
   #[serde(default)]
@@ -155,6 +160,18 @@ fn clean_opt(raw: Option<String>) -> Option<String> {
   raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
+#[cfg(feature = "server")]
+fn clean_tags(raw: Vec<String>) -> Vec<String> {
+  let mut out = Vec::with_capacity(raw.len());
+  for item in raw {
+    let trimmed = item.trim();
+    if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+      out.push(trimmed.to_string());
+    }
+  }
+  out
+}
+
 /// server-only: 从某个节目目录读取 Episode（优先读 YAML，否则仅从音频文件推断）
 #[cfg(feature = "server")]
 pub fn read_episode_from_dir(dir: &std::path::Path) -> Option<Episode> {
@@ -177,6 +194,9 @@ pub fn read_episode_from_dir(dir: &std::path::Path) -> Option<Episode> {
     let url = resolve_audio_url(&slug, dir, &meta.audio_url);
 
     let id = if meta.id != 0 { meta.id } else { slug_to_id(&slug) };
+    let guest = clean_opt(meta.guest);
+    let category = clean_opt(meta.category);
+    let tags = clean_tags(meta.tags);
     let link_url = clean_link_url(meta.link_url);
     let link_label = link_url.as_ref().and_then(|_| clean_opt(meta.link_label));
 
@@ -188,8 +208,9 @@ pub fn read_episode_from_dir(dir: &std::path::Path) -> Option<Episode> {
       duration: meta.duration,
       date: meta.date,
       url,
-      guest: meta.guest,
-      tags: meta.tags,
+      guest,
+      category,
+      tags,
       link_url,
       link_label,
     })
@@ -215,6 +236,7 @@ pub fn read_episode_from_dir(dir: &std::path::Path) -> Option<Episode> {
       date: file_date(&audio_path),
       url,
       guest: None,
+      category: None,
       tags: vec![],
       link_url: None,
       link_label: None,
@@ -513,12 +535,22 @@ mod tests {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("ep");
     write_yaml(&dir,
-            "id: 1\ntitle: T\nduration: \"5:00\"\ndate: 2024-01-01\naudio_url: a.mp3\nguest: Alice\ntags: [rust, ai]\nlink_url: /blog/welcome\nlink_label: Read post →\n");
+            "id: 1\ntitle: T\nduration: \"5:00\"\ndate: 2024-01-01\naudio_url: a.mp3\nguest: \" Alice \"\ncategory: \" Paper Deep Dive \"\ntags: [\" rust \", ai, rust, \"  \"]\nlink_url: /blog/welcome\nlink_label: Read post →\n");
     let ep = read_episode_from_dir(&dir).unwrap();
     assert_eq!(ep.guest, Some("Alice".to_string()));
+    assert_eq!(ep.category, Some("Paper Deep Dive".to_string()));
     assert_eq!(ep.tags, vec!["rust", "ai"]);
     assert_eq!(ep.link_url.as_deref(), Some("/blog/welcome"));
     assert_eq!(ep.link_label.as_deref(), Some("Read post →"));
+  }
+
+  #[test]
+  fn test_episode_blank_category_normalizes_to_none() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("ep-blank-cat");
+    write_yaml(&dir, "id: 1\ntitle: T\ndate: 2024-01-01\ncategory: \"   \"\n");
+    let ep = read_episode_from_dir(&dir).unwrap();
+    assert_eq!(ep.category, None);
   }
 
   #[test]
