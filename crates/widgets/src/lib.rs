@@ -49,8 +49,8 @@ fn article_language() -> Option<&'static str> {
 pub use components::register_default_components;
 pub use diagram::{ZoomableDiagram, ZoomableMermaid};
 pub use feed::{
-  build_atom_feed, build_atom_feed_for_path, build_atom_feed_with_author, build_robots_txt,
-  build_sitemap_xml, ContentEntry,
+  build_atom_feed, build_atom_feed_for_path, build_atom_feed_with_author, build_podcast_rss_xml,
+  build_robots_txt, build_sitemap_xml, ContentEntry, PodcastFeedChannel, PodcastFeedEpisode,
 };
 pub use mdx::{
   heading_outline, normalize_date, parse_mdx, split_frontmatter, Markdown, MarkdownProps,
@@ -64,8 +64,8 @@ pub use registry::{
   clear_for_tests, list_registered, register, registered_count, ComponentRegistry, MdxComponent,
 };
 pub use seo::{
-  build_canonical, get_seo_base_url, inject_seo, lang_path, page_title, site_name,
-  update_site_seo_meta, website_schema, PageMeta, PageMetaTags,
+  build_canonical, get_seo_base_url, inject_seo, lang_path, page_json_ld, page_title, site_name,
+  truncate_meta_description, update_site_seo_meta, website_schema, PageMeta, PageMetaTags,
 };
 pub use status::{LoadFailed, NotFound};
 pub use toc::OnThisPage;
