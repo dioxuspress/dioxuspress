@@ -2,12 +2,11 @@
 
 use std::path::Path;
 
-use axum::http::{header, HeaderValue};
-use axum::middleware;
-use axum::response::Response;
+use axum::extract::Request;
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::Router;
-#[cfg(feature = "course")]
-use axum::{extract::Request, http::StatusCode, middleware::Next, response::IntoResponse};
 use tower_http::services::ServeDir;
 
 /// 挂载静态资源目录。`assets_root` 为资产根目录（启动期解析）。
@@ -37,8 +36,9 @@ fn mount_with_content(router: Router, assets_root: &str, content_root: Option<&P
   let podcasts_router = match content_root {
     Some(root) => Router::new()
       .fallback_service(ServeDir::new(root.join("podcasts")).fallback(asset_podcasts))
-      .layer(middleware::map_response(cache_control(DAY))),
-    None => cached(asset_podcasts, DAY),
+      .layer(middleware::map_response(cache_control(DAY)))
+      .layer(middleware::from_fn(guard_podcast_metadata)),
+    None => cached(asset_podcasts, DAY).layer(middleware::from_fn(guard_podcast_metadata)),
   };
 
   // 文件名不带哈希：浏览器缓存一段时间，过期后靠 Last-Modified 复验（304）。
@@ -87,6 +87,42 @@ fn cache_control(value: &'static str) -> impl Fn(Response) -> std::future::Ready
   move |mut res: Response| {
     res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
     std::future::ready(res)
+  }
+}
+
+/// Decode percent-encoded ASCII bytes in a URL path segment to prevent case/encoding bypasses.
+fn decode_ascii_percent(raw: &str) -> String {
+  let bytes = raw.as_bytes();
+  let mut out = Vec::with_capacity(bytes.len());
+  let mut i = 0;
+  while i < bytes.len() {
+    if bytes[i] == b'%' && i + 2 < bytes.len() {
+      let hi = (bytes[i + 1] as char).to_digit(16);
+      let lo = (bytes[i + 2] as char).to_digit(16);
+      if let (Some(h), Some(l)) = (hi, lo) {
+        out.push(((h << 4) | l) as u8);
+        i += 3;
+        continue;
+      }
+    }
+    out.push(bytes[i]);
+    i += 1;
+  }
+  String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Block internal `episode.yaml` / `episode.yml` metadata manifests under `/podcasts` with 404
+/// so search crawlers cannot index raw YAML files alongside audio assets.
+async fn guard_podcast_metadata(req: Request, next: Next) -> Response {
+  let decoded = decode_ascii_percent(req.uri().path());
+  let blocked = decoded.rsplit('/').next().is_some_and(|name| {
+    let lower = name.to_ascii_lowercase();
+    lower == "episode.yaml" || lower == "episode.yml"
+  });
+  if blocked {
+    StatusCode::NOT_FOUND.into_response()
+  } else {
+    next.run(req).await
   }
 }
 
@@ -248,6 +284,45 @@ mod tests {
     assert_eq!(res_fallback.status(), StatusCode::OK);
     let body_fallback = axum::body::to_bytes(res_fallback.into_body(), 1024).await.unwrap();
     assert_eq!(&body_fallback[..], b"framework-only");
+  }
+
+  /// `/podcasts` 静态目录仅对外提供音频等公开资产，屏蔽内部元数据 `episode.yaml`/`episode.yml`。
+  #[tokio::test]
+  async fn podcasts_static_router_blocks_episode_yaml_and_serves_audio() {
+    let assets = tempfile::TempDir::new().unwrap();
+    let content = tempfile::TempDir::new().unwrap();
+    std::fs::create_dir_all(content.path().join("podcasts/ep-1")).unwrap();
+    std::fs::write(content.path().join("podcasts/ep-1/episode.yaml"), "title: secret\n").unwrap();
+    std::fs::write(content.path().join("podcasts/ep-1/episode.yml"), "title: secret\n").unwrap();
+    std::fs::write(content.path().join("podcasts/ep-1/show.mp3"), b"mp3-bytes").unwrap();
+
+    let app = super::mount_with_content(
+      axum::Router::new(),
+      assets.path().to_str().unwrap(),
+      Some(content.path()),
+    );
+
+    for blocked in [
+      "/podcasts/ep-1/episode.yaml",
+      "/podcasts/ep-1/episode.yml",
+      "/podcasts/ep-1/EPISODE.YAML",
+      "/podcasts/ep-1/episode.%79aml",
+    ] {
+      let res = app
+        .clone()
+        .oneshot(Request::builder().uri(blocked).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+      assert_eq!(res.status(), StatusCode::NOT_FOUND, "must block {blocked}");
+      assert!(cache_control(&res).is_none(), "404 for {blocked} must not set DAY cache-control");
+    }
+
+    let ok = app
+      .oneshot(Request::builder().uri("/podcasts/ep-1/show.mp3").body(Body::empty()).unwrap())
+      .await
+      .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert_eq!(cache_control(&ok), Some("public, max-age=86400"));
   }
 
   /// 课时文件按用户鉴权，共享缓存（CDN / 反代）不得存，否则会把付费内容发给未购用户。

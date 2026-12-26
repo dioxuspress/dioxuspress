@@ -488,6 +488,8 @@ podcast.featured = Featured Podcast
 podcast.no_audio = Audio for this episode is not available yet
 podcast.no_results = No episodes match the current filters
 podcast.read_source = Read related article →
+podcast.back_all = ← All episodes
+podcast.rss = Subscribe RSS
 
 # docs layout & breadcrumbs
 nav.docs = Docs

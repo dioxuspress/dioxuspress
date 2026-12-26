@@ -223,10 +223,29 @@ pub fn PageMeta(
   /// canonical 指向当前语言那一版（docs/I18N_URLS.md）。`None`：只有中文版。
   #[props(default)]
   bilingual: Option<bool>,
+  /// Open Graph `og:type`（缺省 `"website"`；文章、论文或播客单集可传 `Some("article")`）。
+  #[props(default)]
+  og_type: Option<String>,
+  /// 可选 Open Graph 音频地址（站内路径 `/...` 自动补全为绝对 URL）。
+  #[props(default)]
+  og_audio: Option<String>,
+  /// 可选 `og:audio:type` MIME 类型（如 `"audio/mpeg"`；仅在 `og_audio` 非空时输出）。
+  #[props(default)]
+  og_audio_type: Option<String>,
 ) -> Element {
   rsx! {
       SuspenseBoundary { fallback: |_| VNode::empty(),
-          PageMetaTags { title, description, path, schema, image, bilingual }
+          PageMetaTags {
+              title,
+              description,
+              path,
+              schema,
+              image,
+              bilingual,
+              og_type,
+              og_audio,
+              og_audio_type,
+          }
       }
   }
 }
@@ -244,6 +263,15 @@ pub fn PageMetaTags(
   /// 见 [`PageMeta`] 的同名参数
   #[props(default)]
   bilingual: Option<bool>,
+  /// 见 [`PageMeta`] 的同名参数
+  #[props(default)]
+  og_type: Option<String>,
+  /// 见 [`PageMeta`] 的同名参数
+  #[props(default)]
+  og_audio: Option<String>,
+  /// 见 [`PageMeta`] 的同名参数
+  #[props(default)]
+  og_audio_type: Option<String>,
 ) -> Element {
   let base_url_res =
     use_server_future(|| async move { get_seo_base_url().await.unwrap_or_default() })?;
@@ -260,6 +288,13 @@ pub fn PageMetaTags(
   let default_img = default_og_image();
   let image =
     absolute_url(image.as_deref().filter(|s| !s.is_empty()).unwrap_or(&default_img), &base_url);
+  let og_type = og_type.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("website");
+  let og_audio_abs = og_audio
+    .as_deref()
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .map(|u| absolute_url(u, &base_url));
+  let og_audio_mime = og_audio_type.as_deref().map(str::trim).filter(|s| !s.is_empty());
   rsx! {
       crate::browser::PageTitle { title: full_title.clone() }
       if !description.is_empty() {
@@ -268,10 +303,16 @@ pub fn PageMetaTags(
           document::Meta { name: "twitter:description", content: "{description}" }
       }
       document::Meta { property: "og:title", content: "{full_title}" }
-      document::Meta { property: "og:type", content: "website" }
+      document::Meta { property: "og:type", content: "{og_type}" }
       document::Meta { property: "og:url", content: "{canonical}" }
       document::Meta { property: "og:site_name", content: site_name() }
       document::Meta { property: "og:image", content: "{image}" }
+      if let Some(ref audio) = og_audio_abs {
+          document::Meta { property: "og:audio", content: "{audio}" }
+          if let Some(mime) = og_audio_mime {
+              document::Meta { property: "og:audio:type", content: "{mime}" }
+          }
+      }
       document::Meta { name: "twitter:card", content: "summary_large_image" }
       if let Some(site_handle) = twitter_site() {
           document::Meta { name: "twitter:site", content: "{site_handle}" }
@@ -310,16 +351,82 @@ pub fn website_schema() -> serde_json::Value {
   })
 }
 
-/// PageMeta 的 JSON-LD：补 `@context` 与 `url`，将站内相对 `image` 转为绝对地址，序列化后转义 `<`。只接受对象。
-fn page_json_ld(schema: &serde_json::Value, canonical: &str, base_url: &str) -> Option<String> {
+/// JSON-LD URL keys whose site-relative `/...` string values are expanded to absolute URLs.
+const JSON_LD_URL_KEYS: &[&str] = &["url", "contentUrl", "item", "image", "webFeed", "isBasedOn"];
+
+fn absolutize_json_urls(value: &mut serde_json::Value, base_url: &str) {
+  match value {
+    serde_json::Value::Object(map) => {
+      for (key, val) in map.iter_mut() {
+        if JSON_LD_URL_KEYS.contains(&key.as_str()) {
+          match val {
+            serde_json::Value::String(s) => {
+              if s.starts_with('/') && !s.starts_with("//") {
+                *s = absolute_url(s, base_url);
+              }
+            }
+            serde_json::Value::Array(items) => {
+              for item in items.iter_mut() {
+                if let serde_json::Value::String(s) = item {
+                  if s.starts_with('/') && !s.starts_with("//") {
+                    *s = absolute_url(s, base_url);
+                  }
+                } else {
+                  absolutize_json_urls(item, base_url);
+                }
+              }
+            }
+            other => absolutize_json_urls(other, base_url),
+          }
+        } else {
+          absolutize_json_urls(val, base_url);
+        }
+      }
+    }
+    serde_json::Value::Array(items) => {
+      for item in items.iter_mut() {
+        absolutize_json_urls(item, base_url);
+      }
+    }
+    _ => {}
+  }
+}
+
+/// PageMeta 的 JSON-LD：
+/// - 顶层自动补 `@context: "https://schema.org"`；
+/// - 单实体 schema 补顶层 `url` 为 `canonical`；含 `@graph` 的多实体容器不污染顶层 `url`；
+/// - 递归将已知 URL 字段（`url` / `contentUrl` / `item` / `image` / `webFeed`）中的站内相对路径
+///   转为绝对地址，并在序列化后转义 `<` 防止提前闭合 `<script>`。只接受 JSON 对象。
+pub fn page_json_ld(schema: &serde_json::Value, canonical: &str, base_url: &str) -> Option<String> {
   let mut value = schema.clone();
   let obj = value.as_object_mut()?;
   obj.insert("@context".into(), "https://schema.org".into());
-  obj.insert("url".into(), canonical.into());
-  if let Some(img) = obj.get("image").and_then(|v| v.as_str()).map(|s| absolute_url(s, base_url)) {
-    obj.insert("image".into(), img.into());
+  if !obj.contains_key("@graph") {
+    obj.insert("url".into(), canonical.into());
   }
+  absolutize_json_urls(&mut value, base_url);
   ld_json_text(&value)
+}
+
+/// Collapse whitespace and truncate a meta description safely at a UTF-8 char boundary,
+/// appending `…` when shortened so search snippets stay within `max_chars`.
+pub fn truncate_meta_description(raw: &str, max_chars: usize) -> String {
+  if max_chars == 0 {
+    return String::new();
+  }
+  let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+  if collapsed.chars().count() <= max_chars {
+    return collapsed;
+  }
+  if max_chars == 1 {
+    return "…".to_string();
+  }
+  let prefix: String = collapsed.chars().take(max_chars - 1).collect();
+  let trimmed = prefix.trim_end_matches(|c: char| {
+    c.is_whitespace() || matches!(c, ',' | ';' | ':' | '，' | '、' | '；' | '：')
+  });
+  let head = if trimmed.is_empty() { prefix.trim_end() } else { trimmed };
+  format!("{head}…")
 }
 
 /// 序列化为可直接放进 `<script>` 的 JSON：`<` 写成 `\u003c`，内容里的
@@ -358,7 +465,7 @@ pub fn build_canonical(explicit: Option<&str>, path: &str, base_url: &str) -> St
 /// 站内路径（`/posts/...`）拼上站点根，已是绝对地址的原样返回。og:image 与 JSON-LD
 /// 的图片必须是绝对地址；`base_url` 为空时无从拼接，保持原样。
 fn absolute_url(url: &str, base_url: &str) -> String {
-  if url.starts_with('/') && !base_url.is_empty() {
+  if url.starts_with('/') && !url.starts_with("//") && !base_url.is_empty() {
     build_canonical(None, url, base_url)
   } else {
     url.to_string()
@@ -497,6 +604,94 @@ mod tests {
     let back: serde_json::Value = serde_json::from_str(&ld).expect("still valid json");
     assert_eq!(back["name"], "A</script><b>");
     assert_eq!(page_json_ld(&serde_json::json!("x"), "u", ""), None, "只接受对象");
+  }
+
+  #[test]
+  fn page_json_ld_supports_graph_and_recursively_absolutizes_urls() {
+    let schema = serde_json::json!({
+      "@graph": [
+        {
+          "@type": "PodcastEpisode",
+          "name": "SMAT",
+          "url": "/podcast/paper-2612-34628",
+          "image": {
+            "@type": "ImageObject",
+            "url": "/papers-files/2612.34628/arch.og.png"
+          },
+          "associatedMedia": {
+            "@type": "AudioObject",
+            "contentUrl": "/podcasts/paper-2612-34628/audio.mp3"
+          },
+          "partOfSeries": {
+            "@type": "PodcastSeries",
+            "name": "Deep Podcast",
+            "url": "/podcast",
+            "webFeed": "/podcast/feed.xml"
+          },
+          "isBasedOn": "/papers/2612.34628",
+          "protocolRelative": "//cdn.example.com/keep.png"
+        },
+        {
+          "@type": "BreadcrumbList",
+          "itemListElement": [
+            { "@type": "ListItem", "position": 1, "name": "Podcast", "item": "/podcast" },
+            { "@type": "ListItem", "position": 2, "name": "SMAT", "item": "/podcast/paper-2612-34628" }
+          ]
+        }
+      ]
+    });
+    let ld =
+      page_json_ld(&schema, "https://example.com/podcast/paper-2612-34628", "https://example.com/")
+        .expect("graph json-ld");
+    let parsed: serde_json::Value = serde_json::from_str(&ld).expect("valid json");
+    assert_eq!(parsed["@context"], "https://schema.org");
+    assert!(parsed.get("url").is_none(), "@graph root must not get a top-level url");
+    let ep = &parsed["@graph"][0];
+    assert_eq!(ep["url"], "https://example.com/podcast/paper-2612-34628");
+    assert_eq!(ep["image"]["url"], "https://example.com/papers-files/2612.34628/arch.og.png");
+    assert_eq!(
+      ep["associatedMedia"]["contentUrl"],
+      "https://example.com/podcasts/paper-2612-34628/audio.mp3"
+    );
+    assert_eq!(ep["partOfSeries"]["url"], "https://example.com/podcast");
+    assert_eq!(ep["partOfSeries"]["webFeed"], "https://example.com/podcast/feed.xml");
+    assert_eq!(ep["isBasedOn"], "https://example.com/papers/2612.34628");
+    assert_eq!(ep["protocolRelative"], "//cdn.example.com/keep.png");
+    let crumbs = &parsed["@graph"][1]["itemListElement"];
+    assert_eq!(crumbs[0]["item"], "https://example.com/podcast");
+    assert_eq!(crumbs[1]["item"], "https://example.com/podcast/paper-2612-34628");
+  }
+
+  #[test]
+  fn page_json_ld_does_not_rewrite_protocol_relative_or_non_url_fields() {
+    let schema = serde_json::json!({
+      "@type": "Article",
+      "image": ["//cdn.example.com/a.png", "/images/b.png"],
+      "headline": "/not/a/url"
+    });
+    let ld =
+      page_json_ld(&schema, "https://example.com/a", "https://example.com").expect("json-ld");
+    let parsed: serde_json::Value = serde_json::from_str(&ld).expect("valid json");
+    assert_eq!(parsed["image"][0], "//cdn.example.com/a.png");
+    assert_eq!(parsed["image"][1], "https://example.com/images/b.png");
+    assert_eq!(parsed["headline"], "/not/a/url");
+  }
+
+  #[test]
+  fn truncate_meta_description_collapses_whitespace_and_truncates_utf8_safely() {
+    assert_eq!(truncate_meta_description("  hello\n\tworld  ", 40), "hello world");
+    assert_eq!(
+      truncate_meta_description("基于 arXiv 精读，深度拆解架构与实验。", 10),
+      "基于 arXiv…"
+    );
+    assert_eq!(
+      truncate_meta_description("基于 arXiv 精读，深度拆解架构与实验。", 11),
+      "基于 arXiv 精…"
+    );
+    assert_eq!(truncate_meta_description("第一句，第二句", 5), "第一句…");
+    assert_eq!(truncate_meta_description("abc", 3), "abc");
+    assert_eq!(truncate_meta_description("abcd", 1), "…");
+    assert_eq!(truncate_meta_description("abcd", 0), "");
   }
 
   #[test]

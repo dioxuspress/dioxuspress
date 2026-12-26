@@ -185,6 +185,194 @@ pub fn build_atom_feed_for_path(
   out
 }
 
+/// Channel metadata for [`build_podcast_rss_xml`] (RSS 2.0 + iTunes + Atom self link).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PodcastFeedChannel {
+  pub title: String,
+  pub description: String,
+  /// HTML landing page path (e.g. `"/podcast"`).
+  pub link_path: String,
+  /// Feed self URL path (e.g. `"/podcast/feed.xml"`).
+  pub self_path: String,
+  /// BCP 47 language tag (e.g. `"zh-CN"` or `"en-US"`).
+  pub language: String,
+  /// Publisher / author name (`<itunes:author>`).
+  pub author: String,
+  /// Optional cover artwork path or absolute URL (`<itunes:image>` / `<image>`).
+  pub image_url: Option<String>,
+  /// Optional iTunes primary category (e.g. `"Technology"`).
+  pub category: Option<String>,
+}
+
+/// Episode metadata for [`build_podcast_rss_xml`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PodcastFeedEpisode {
+  /// Episode permalink path (e.g. `"/podcast/paper-2612-34628"`).
+  pub link_path: String,
+  pub title: String,
+  pub description: String,
+  /// Publication date (`YYYY-MM-DD`, RFC 3339, or RFC 2822); empty or invalid omits `<pubDate>`.
+  pub pub_date: String,
+  /// Playable audio URL (site-relative `/...` or absolute `https://...`). Empty skips the item.
+  pub audio_url: String,
+  /// Audio byte length for `<enclosure length="..."/>` (`0` when unknown/remote).
+  pub audio_bytes: u64,
+  /// Audio MIME type for `<enclosure type="..."/>` (defaults to `"audio/mpeg"` if empty).
+  pub audio_mime: String,
+  /// Duration string for `<itunes:duration>` (e.g. `"05:01"` or `"1:02:05"`).
+  pub duration: String,
+  /// Optional episode category (`<category>`).
+  pub category: Option<String>,
+  /// Episode topic tags (`<itunes:keywords>`).
+  pub tags: Vec<String>,
+  /// Optional episode author / guest (`<itunes:author>`).
+  pub author: Option<String>,
+}
+
+fn resolve_feed_url(url: &str, base_url: &str) -> String {
+  if url.starts_with("http://") || url.starts_with("https://") || base_url.is_empty() {
+    url.to_string()
+  } else {
+    join_url(base_url, url)
+  }
+}
+
+/// Convert `YYYY-MM-DD`, RFC 3339, or RFC 2822 timestamps into RSS 2.0 RFC 2822 format.
+fn rss_pub_date(raw: &str) -> Option<String> {
+  let trimmed = raw.trim();
+  if trimmed.is_empty() {
+    return None;
+  }
+  if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+    let dt = date.and_hms_opt(0, 0, 0)?;
+    return Some(
+      chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(dt, chrono::Utc).to_rfc2822(),
+    );
+  }
+  if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+    return Some(dt.with_timezone(&chrono::Utc).to_rfc2822());
+  }
+  if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(trimmed) {
+    return Some(dt.to_rfc2822());
+  }
+  None
+}
+
+/// Build a Podcast RSS 2.0 feed with iTunes & Atom extensions (`/podcast/feed.xml`).
+///
+/// Episodes without a non-empty `audio_url` are skipped because podcast clients require
+/// a playable `<enclosure>` per `<item>`.
+pub fn build_podcast_rss_xml(
+  channel: &PodcastFeedChannel,
+  episodes: &[PodcastFeedEpisode],
+  base_url: &str,
+) -> String {
+  let playable: Vec<&PodcastFeedEpisode> =
+    episodes.iter().filter(|ep| !ep.audio_url.trim().is_empty()).collect();
+  let mut out = String::with_capacity(1024 + 512 * playable.len());
+  let channel_link = resolve_feed_url(&channel.link_path, base_url);
+  let self_link = resolve_feed_url(&channel.self_path, base_url);
+
+  out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+  out.push_str(
+    "<rss version=\"2.0\" xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n",
+  );
+  out.push_str("  <channel>\n");
+  out.push_str(&format!("    <title>{}</title>\n", xml_escape(channel.title.trim())));
+  out.push_str(&format!("    <link>{}</link>\n", xml_escape(&channel_link)));
+  out.push_str(&format!(
+    "    <description>{}</description>\n",
+    xml_escape(channel.description.trim())
+  ));
+  if !channel.language.trim().is_empty() {
+    out.push_str(&format!("    <language>{}</language>\n", xml_escape(channel.language.trim())));
+  }
+  out.push_str(&format!(
+    "    <atom:link href=\"{}\" rel=\"self\" type=\"application/rss+xml\"/>\n",
+    xml_escape(&self_link)
+  ));
+  if let Some(last_build) = playable.iter().find_map(|ep| rss_pub_date(&ep.pub_date)) {
+    out.push_str(&format!("    <lastBuildDate>{}</lastBuildDate>\n", xml_escape(&last_build)));
+  }
+  if !channel.author.trim().is_empty() {
+    out.push_str(&format!(
+      "    <itunes:author>{}</itunes:author>\n",
+      xml_escape(channel.author.trim())
+    ));
+  }
+  if !channel.description.trim().is_empty() {
+    out.push_str(&format!(
+      "    <itunes:summary>{}</itunes:summary>\n",
+      xml_escape(channel.description.trim())
+    ));
+  }
+  out.push_str("    <itunes:explicit>false</itunes:explicit>\n");
+  if let Some(img) = channel.image_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let img_abs = resolve_feed_url(img, base_url);
+    let img_esc = xml_escape(&img_abs);
+    out.push_str(&format!("    <itunes:image href=\"{img_esc}\"/>\n"));
+    out.push_str("    <image>\n");
+    out.push_str(&format!("      <url>{img_esc}</url>\n"));
+    out.push_str(&format!("      <title>{}</title>\n", xml_escape(channel.title.trim())));
+    out.push_str(&format!("      <link>{}</link>\n", xml_escape(&channel_link)));
+    out.push_str("    </image>\n");
+  }
+  if let Some(cat) = channel.category.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    out.push_str(&format!("    <itunes:category text=\"{}\"/>\n", xml_escape(cat)));
+  }
+
+  for ep in playable {
+    let item_link = resolve_feed_url(&ep.link_path, base_url);
+    let audio_abs = resolve_feed_url(ep.audio_url.trim(), base_url);
+    let mime = if ep.audio_mime.trim().is_empty() { "audio/mpeg" } else { ep.audio_mime.trim() };
+
+    out.push_str("    <item>\n");
+    out.push_str(&format!("      <title>{}</title>\n", xml_escape(ep.title.trim())));
+    out.push_str(&format!("      <link>{}</link>\n", xml_escape(&item_link)));
+    out.push_str(&format!("      <guid isPermaLink=\"true\">{}</guid>\n", xml_escape(&item_link)));
+    if let Some(pub_date) = rss_pub_date(&ep.pub_date) {
+      out.push_str(&format!("      <pubDate>{}</pubDate>\n", xml_escape(&pub_date)));
+    }
+    if !ep.description.trim().is_empty() {
+      let desc = xml_escape(ep.description.trim());
+      out.push_str(&format!("      <description>{desc}</description>\n"));
+      out.push_str(&format!("      <itunes:summary>{desc}</itunes:summary>\n"));
+    }
+    out.push_str(&format!(
+      "      <enclosure url=\"{}\" length=\"{}\" type=\"{}\"/>\n",
+      xml_escape(&audio_abs),
+      ep.audio_bytes,
+      xml_escape(mime)
+    ));
+    if !ep.duration.trim().is_empty() {
+      out.push_str(&format!(
+        "      <itunes:duration>{}</itunes:duration>\n",
+        xml_escape(ep.duration.trim())
+      ));
+    }
+    out.push_str("      <itunes:explicit>false</itunes:explicit>\n");
+    if let Some(author) = ep.author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+      out.push_str(&format!("      <itunes:author>{}</itunes:author>\n", xml_escape(author)));
+    }
+    if let Some(cat) = ep.category.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+      out.push_str(&format!("      <category>{}</category>\n", xml_escape(cat)));
+    }
+    let clean_tags: Vec<&str> =
+      ep.tags.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).collect();
+    if !clean_tags.is_empty() {
+      out.push_str(&format!(
+        "      <itunes:keywords>{}</itunes:keywords>\n",
+        xml_escape(&clean_tags.join(", "))
+      ));
+    }
+    out.push_str("    </item>\n");
+  }
+
+  out.push_str("  </channel>\n");
+  out.push_str("</rss>\n");
+  out
+}
+
 /// 构造 `robots.txt` 文本：允许所有爬虫，挡掉要登录的页面（爬到也只有登录提示，
 /// 占抓取配额），sitemap 链接到当前 base_url。
 pub fn build_robots_txt(base_url: &str) -> String {
@@ -350,5 +538,115 @@ mod tests {
     assert_eq!(build_robots_txt("https://example.com"), expected);
     // 末尾斜杠也能正确处理
     assert_eq!(build_robots_txt("https://example.com/"), expected);
+  }
+
+  #[test]
+  fn podcast_rss_builds_valid_itunes_feed_and_skips_missing_audio() {
+    let channel = PodcastFeedChannel {
+      title: "Site · Deep Podcast".to_string(),
+      description: "Tech & Rust <audio> talks".to_string(),
+      link_path: "/podcast".to_string(),
+      self_path: "/podcast/feed.xml".to_string(),
+      language: "zh-CN".to_string(),
+      author: "DioxusPress".to_string(),
+      image_url: Some("/images/og-default.jpg".to_string()),
+      category: Some("Technology".to_string()),
+    };
+    let episodes = vec![
+      PodcastFeedEpisode {
+        link_path: "/podcast/ep-1".to_string(),
+        title: "EP1 & Deep Dive".to_string(),
+        description: "Summary <1>".to_string(),
+        pub_date: "2026-12-25".to_string(),
+        audio_url: "/podcasts/ep-1/ep1.mp3".to_string(),
+        audio_bytes: 5_432_100,
+        audio_mime: "audio/mpeg".to_string(),
+        duration: "05:01".to_string(),
+        category: Some("Paper Deep Dive".to_string()),
+        tags: vec!["AI".to_string(), "Rust & Systems".to_string()],
+        author: Some("Alice".to_string()),
+      },
+      PodcastFeedEpisode {
+        link_path: "/podcast/ep-no-audio".to_string(),
+        title: "No Audio Yet".to_string(),
+        description: "Pending".to_string(),
+        pub_date: "2026-12-24".to_string(),
+        audio_url: "   ".to_string(),
+        audio_bytes: 0,
+        audio_mime: String::new(),
+        duration: String::new(),
+        category: None,
+        tags: vec![],
+        author: None,
+      },
+      PodcastFeedEpisode {
+        link_path: "/podcast/ep-remote".to_string(),
+        title: "Remote Audio".to_string(),
+        description: String::new(),
+        pub_date: "2026-12-23T08:30:00Z".to_string(),
+        audio_url: "https://cdn.example.com/audio.m4a".to_string(),
+        audio_bytes: 0,
+        audio_mime: "audio/mp4".to_string(),
+        duration: "1:02:05".to_string(),
+        category: None,
+        tags: vec![],
+        author: None,
+      },
+    ];
+
+    let xml = build_podcast_rss_xml(&channel, &episodes, "https://example.com/");
+    assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
+    assert!(xml.contains("xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\""), "{xml}");
+    assert!(xml.contains("xmlns:atom=\"http://www.w3.org/2005/Atom\""), "{xml}");
+    assert!(xml.contains("<title>Site · Deep Podcast</title>"), "{xml}");
+    assert!(
+      xml.contains("<description>Tech &amp; Rust &lt;audio&gt; talks</description>"),
+      "{xml}"
+    );
+    assert!(
+      xml.contains("<atom:link href=\"https://example.com/podcast/feed.xml\" rel=\"self\" type=\"application/rss+xml\"/>"),
+      "{xml}"
+    );
+    assert!(
+      xml.contains("<itunes:image href=\"https://example.com/images/og-default.jpg\"/>"),
+      "{xml}"
+    );
+    assert!(xml.contains("<itunes:category text=\"Technology\"/>"), "{xml}");
+    assert!(xml.contains("<itunes:explicit>false</itunes:explicit>"), "{xml}");
+    assert!(
+      xml.contains("<lastBuildDate>Fri, 25 Dec 2026 00:00:00 +0000</lastBuildDate>"),
+      "{xml}"
+    );
+
+    // EP1 present with escaped title/desc, RFC 2822 pubDate, enclosure, duration, tags
+    assert!(xml.contains("<title>EP1 &amp; Deep Dive</title>"), "{xml}");
+    assert!(
+      xml.contains("<guid isPermaLink=\"true\">https://example.com/podcast/ep-1</guid>"),
+      "{xml}"
+    );
+    assert!(xml.contains("<pubDate>Fri, 25 Dec 2026 00:00:00 +0000</pubDate>"), "{xml}");
+    assert!(xml.contains("<description>Summary &lt;1&gt;</description>"), "{xml}");
+    assert!(
+      xml.contains("<enclosure url=\"https://example.com/podcasts/ep-1/ep1.mp3\" length=\"5432100\" type=\"audio/mpeg\"/>"),
+      "{xml}"
+    );
+    assert!(xml.contains("<itunes:duration>05:01</itunes:duration>"), "{xml}");
+    assert!(xml.contains("<itunes:author>Alice</itunes:author>"), "{xml}");
+    assert!(xml.contains("<category>Paper Deep Dive</category>"), "{xml}");
+    assert!(xml.contains("<itunes:keywords>AI, Rust &amp; Systems</itunes:keywords>"), "{xml}");
+
+    // Episode without audio is skipped
+    assert!(!xml.contains("No Audio Yet"), "{xml}");
+
+    // Remote episode keeps external audio URL and RFC 3339 -> RFC 2822 conversion
+    assert!(
+      xml.contains(
+        "<enclosure url=\"https://cdn.example.com/audio.m4a\" length=\"0\" type=\"audio/mp4\"/>"
+      ),
+      "{xml}"
+    );
+    assert!(xml.contains("<pubDate>Wed, 23 Dec 2026 08:30:00 +0000</pubDate>"), "{xml}");
+    assert_eq!(xml.matches("<item>").count(), 2);
+    assert!(xml.ends_with("</rss>\n"));
   }
 }

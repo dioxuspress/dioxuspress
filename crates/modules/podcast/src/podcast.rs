@@ -1,10 +1,13 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
-use crate::server::{get_episode_by_id, list_episodes, Episode};
+use crate::server::{
+  audio_mime_for_url, format_iso8601_duration, get_episode_by_id, list_episodes, Episode,
+};
 use app_core::i18n::{t, Language};
 use dioxus::prelude::try_use_context;
 use dioxus::prelude::*;
+use dioxus::router::Link;
 use dioxus_shadcn::{
   badge_class, card_class, Alert, AlertDescription, AlertVariant, BadgeVariant, Button, ButtonSize,
   ButtonVariant, Empty, EmptyDescription, Spinner, SpinnerSize,
@@ -209,28 +212,164 @@ fn LocalContainer(children: Element) -> Element {
   rsx! { div { class: "mx-auto max-w-7xl px-4 sm:px-6 lg:px-8", {children} } }
 }
 
+/// Maximum episodes included in the `/podcast` index JSON-LD `ItemList`.
+const INDEX_SCHEMA_ITEM_LIMIT: usize = 50;
+/// Target character cap for episode `<meta name="description">` search snippets.
+const EPISODE_META_DESC_MAX_CHARS: usize = 155;
+
 #[component]
-fn LocalSectionTitle(title: String, subtitle: Option<String>) -> Element {
+fn RssIcon() -> Element {
   rsx! {
-      div { class: "text-center mb-8",
-          h1 { class: "text-3xl font-bold tracking-tight text-foreground sm:text-4xl", "{title}" }
-          if let Some(s) = subtitle {
-              p { class: "mt-3 text-base sm:text-lg leading-7 text-muted-foreground max-w-2xl mx-auto", "{s}" }
+      svg {
+          class: "w-3.5 h-3.5 shrink-0",
+          fill: "none",
+          stroke: "currentColor",
+          view_box: "0 0 24 24",
+          "aria-hidden": "true",
+          path {
+              stroke_linecap: "round",
+              stroke_linejoin: "round",
+              stroke_width: "2",
+              d: "M4 11a9 9 0 019 9M4 4a16 16 0 0116 16",
           }
+          circle { cx: "5", cy: "19", r: "1.5", fill: "currentColor", stroke: "none" }
       }
   }
 }
 
-/// Resolve the active episode from user selection, route deep-link slug, or first item.
+/// Resolve the active episode for `/podcast` (first item) or `/podcast/:slug` (exact match or `None` -> 404).
 fn resolve_active_episode<'a>(
   episodes: &'a [Episode],
-  selected_id: Option<i32>,
   initial_slug: Option<&str>,
 ) -> Option<&'a Episode> {
-  selected_id
-    .and_then(|id| episodes.iter().find(|e| e.id == id))
-    .or_else(|| initial_slug.and_then(|slug| episodes.iter().find(|e| e.slug == slug)))
-    .or_else(|| episodes.first())
+  match initial_slug {
+    Some(slug) => episodes.iter().find(|e| e.slug == slug),
+    None => episodes.first(),
+  }
+}
+
+/// Build Schema.org `@graph` JSON-LD for the `/podcast` index (`PodcastSeries` + `ItemList`).
+fn podcast_index_schema(
+  series_title: &str,
+  series_desc: &str,
+  in_language: &str,
+  episodes: &[Episode],
+) -> serde_json::Value {
+  let publisher = widgets::site_name();
+  let items: Vec<serde_json::Value> = episodes
+    .iter()
+    .take(INDEX_SCHEMA_ITEM_LIMIT)
+    .enumerate()
+    .map(|(idx, ep)| {
+      serde_json::json!({
+        "@type": "ListItem",
+        "position": idx + 1,
+        "url": format!("/podcast/{}", ep.slug),
+        "name": ep.title,
+      })
+    })
+    .collect();
+  serde_json::json!({
+    "@graph": [
+      {
+        "@type": "PodcastSeries",
+        "name": series_title,
+        "description": series_desc,
+        "url": "/podcast",
+        "webFeed": "/podcast/feed.xml",
+        "inLanguage": in_language,
+        "publisher": {
+          "@type": "Organization",
+          "name": publisher,
+          "url": "/",
+        },
+      },
+      {
+        "@type": "ItemList",
+        "name": series_title,
+        "numberOfItems": episodes.len(),
+        "itemListElement": items,
+      },
+    ]
+  })
+}
+
+/// Build Schema.org `@graph` JSON-LD for a `/podcast/:slug` detail page
+/// (`PodcastEpisode` + `AudioObject` + `BreadcrumbList`).
+fn podcast_episode_schema(
+  series_title: &str,
+  ep: &Episode,
+  in_language: &str,
+) -> serde_json::Value {
+  let publisher = widgets::site_name();
+  let ep_path = format!("/podcast/{}", ep.slug);
+  let iso_duration = format_iso8601_duration(&ep.duration);
+
+  let mut episode_obj = serde_json::Map::new();
+  episode_obj.insert("@type".into(), "PodcastEpisode".into());
+  episode_obj.insert("name".into(), ep.title.clone().into());
+  episode_obj.insert("url".into(), ep_path.clone().into());
+  episode_obj.insert("inLanguage".into(), in_language.into());
+  if !ep.description.trim().is_empty() {
+    episode_obj.insert("description".into(), ep.description.trim().into());
+  }
+  if !ep.date.trim().is_empty() {
+    episode_obj.insert("datePublished".into(), ep.date.trim().into());
+  }
+  if let Some(ref iso) = iso_duration {
+    episode_obj.insert("timeRequired".into(), iso.clone().into());
+  }
+  if !ep.tags.is_empty() {
+    episode_obj.insert("keywords".into(), ep.tags.join(", ").into());
+  }
+  if let Some(ref link_url) = ep.link_url {
+    episode_obj.insert("isBasedOn".into(), link_url.clone().into());
+  }
+  if let Some(ref audio_url) = ep.url {
+    let mime = ep.audio_mime.clone().unwrap_or_else(|| audio_mime_for_url(audio_url).to_string());
+    let mut audio_obj = serde_json::Map::new();
+    audio_obj.insert("@type".into(), "AudioObject".into());
+    audio_obj.insert("contentUrl".into(), audio_url.clone().into());
+    audio_obj.insert("encodingFormat".into(), mime.into());
+    if let Some(bytes) = ep.audio_bytes {
+      audio_obj.insert("contentSize".into(), bytes.to_string().into());
+    }
+    if let Some(ref iso) = iso_duration {
+      audio_obj.insert("duration".into(), iso.clone().into());
+    }
+    episode_obj.insert("associatedMedia".into(), serde_json::Value::Object(audio_obj));
+  }
+  episode_obj.insert(
+    "partOfSeries".into(),
+    serde_json::json!({
+      "@type": "PodcastSeries",
+      "name": series_title,
+      "url": "/podcast",
+      "webFeed": "/podcast/feed.xml",
+    }),
+  );
+  episode_obj.insert(
+    "publisher".into(),
+    serde_json::json!({
+      "@type": "Organization",
+      "name": publisher,
+      "url": "/",
+    }),
+  );
+
+  serde_json::json!({
+    "@graph": [
+      serde_json::Value::Object(episode_obj),
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          { "@type": "ListItem", "position": 1, "name": publisher, "item": "/" },
+          { "@type": "ListItem", "position": 2, "name": series_title, "item": "/podcast" },
+          { "@type": "ListItem", "position": 3, "name": ep.title, "item": ep_path },
+        ],
+      },
+    ]
+  })
 }
 
 /// Main podcast page. Episodes are pre-fetched on the server via `use_server_future`
@@ -238,57 +377,89 @@ fn resolve_active_episode<'a>(
 /// `initial_slug` supports `/podcast/:slug` deep links; `footer` is injected by the host app.
 #[component]
 pub fn PodcastPage(#[props(default)] initial_slug: Option<String>, footer: Element) -> Element {
-  let lang = use_language_ctx();
   rsx! {
       section { class: "py-12 bg-[var(--color-bg)] transition-colors duration-300",
           LocalContainer {
-              LocalSectionTitle {
-                  title: t(lang, "podcast.title"),
-                  subtitle: Some(t(lang, "podcast.subtitle")),
-              }
               SuspenseBoundary {
                   fallback: |_| rsx! {
                       div { class: "flex items-center justify-center py-20",
                           Spinner { size: SpinnerSize::Lg, class: "border-t-primary" }
                       }
                   },
-                  PodcastBody { initial_slug }
+                  PodcastBody { initial_slug, footer }
               }
-              div { class: "mx-auto max-w-2xl", {footer} }
           }
       }
   }
 }
 
-/// Top filter bar + theme-adaptive player card + episode list.
+/// Top filter bar + theme-adaptive player card + crawlable episode list.
 #[component]
-fn PodcastBody(#[props(default)] initial_slug: Option<String>) -> Element {
+fn PodcastBody(#[props(default)] initial_slug: Option<String>, footer: Element) -> Element {
   let lang = use_language_ctx();
   let episodes_res =
     use_server_future(|| async move { list_episodes().await.unwrap_or_default() })?;
   let episodes: Vec<Episode> = episodes_res().unwrap_or_default();
-  // Scope manual selection to the active route slug so SPA navigation to another `/podcast/:slug` resets cleanly.
-  let mut selected = use_signal::<Option<(Option<String>, i32)>>(|| None);
   let mut is_playing = use_signal(|| false);
   let mut active_category = use_signal::<Option<String>>(|| None);
   let mut active_tag = use_signal::<Option<String>>(|| None);
   let mut all_tags_open = use_signal(|| false);
   let mut current_page = use_signal::<Option<usize>>(|| None);
 
-  let selected_id = selected().and_then(|(slug_ctx, id)| (slug_ctx == initial_slug).then_some(id));
-  let matched_initial =
-    initial_slug.as_deref().and_then(|slug| episodes.iter().find(|e| e.slug == slug));
-  let current_episode: Option<Episode> =
-    resolve_active_episode(&episodes, selected_id, initial_slug.as_deref()).cloned();
+  let slug_for_effect = initial_slug.clone();
+  use_effect(use_reactive!(|slug_for_effect| {
+    let _ = slug_for_effect;
+    is_playing.set(false);
+  }));
 
-  let (meta_title, meta_desc, meta_path) = match matched_initial {
-    Some(ep) => (
-      format!("{} · {}", ep.title, t(lang, "podcast.title")),
-      if ep.description.is_empty() { t(lang, "podcast.subtitle") } else { ep.description.clone() },
-      format!("/podcast/{}", ep.slug),
-    ),
-    None => (t(lang, "podcast.title"), t(lang, "podcast.subtitle"), "/podcast".to_string()),
-  };
+  let is_detail = initial_slug.is_some();
+  let current_episode: Option<Episode> =
+    resolve_active_episode(&episodes, initial_slug.as_deref()).cloned();
+
+  // Unknown `/podcast/:slug` MUST return HTTP 404 (not a soft-404 HTTP 200).
+  if is_detail && current_episode.is_none() {
+    return rsx! {
+        widgets::NotFound { message: t(lang, "podcast.not_found") }
+    };
+  }
+
+  let series_title = t(lang, "podcast.title");
+  let series_subtitle = t(lang, "podcast.subtitle");
+  let in_language = lang.pick("zh-CN", "en-US");
+  let rss_title = format!("{} · {}", widgets::site_name(), series_title);
+
+  let (meta_title, meta_desc, meta_path, meta_schema, og_type, og_audio, og_audio_type) =
+    match current_episode.as_ref().filter(|_| is_detail) {
+      Some(ep) => {
+        let desc = if ep.description.trim().is_empty() {
+          series_subtitle.clone()
+        } else {
+          widgets::truncate_meta_description(&ep.description, EPISODE_META_DESC_MAX_CHARS)
+        };
+        let mime = ep
+          .url
+          .as_deref()
+          .map(|u| ep.audio_mime.clone().unwrap_or_else(|| audio_mime_for_url(u).to_string()));
+        (
+          format!("{} · {}", ep.title, series_title),
+          desc,
+          format!("/podcast/{}", ep.slug),
+          Some(podcast_episode_schema(&series_title, ep, in_language)),
+          Some("article".to_string()),
+          ep.url.clone(),
+          mime,
+        )
+      }
+      None => (
+        series_title.clone(),
+        series_subtitle.clone(),
+        "/podcast".to_string(),
+        Some(podcast_index_schema(&series_title, &series_subtitle, in_language, &episodes)),
+        None,
+        None,
+        None,
+      ),
+    };
 
   let cur_category = active_category();
   let cur_tag = active_tag();
@@ -315,10 +486,56 @@ fn PodcastBody(#[props(default)] initial_slug: Option<String>) -> Element {
   let has_any_taxonomy = !category_counts.is_empty() || !tag_counts.is_empty();
 
   rsx! {
-      widgets::PageMeta {
+      widgets::PageMetaTags {
           title: meta_title,
           description: meta_desc,
           path: meta_path,
+          schema: meta_schema,
+          og_type,
+          og_audio,
+          og_audio_type,
+      }
+      document::Link {
+          rel: "alternate",
+          r#type: "application/rss+xml",
+          title: rss_title,
+          href: "/podcast/feed.xml",
+      }
+      if is_detail {
+          div { class: "mb-4 flex flex-wrap items-center justify-between gap-3",
+              Link {
+                  to: "/podcast".to_string(),
+                  class: "inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-primary transition-colors".to_string(),
+                  "{t(lang, \"podcast.back_all\")}"
+              }
+              a {
+                  href: "/podcast/feed.xml",
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                  class: "inline-flex items-center gap-1.5 rounded-full border border-border bg-background/80 px-3 py-1 text-xs font-medium text-muted-foreground hover:border-primary/60 hover:text-primary transition-colors",
+                  RssIcon {}
+                  "{t(lang, \"podcast.rss\")}"
+              }
+          }
+      } else {
+          div { class: "text-center mb-8",
+              h1 { class: "text-3xl font-bold tracking-tight text-foreground sm:text-4xl",
+                  "{series_title}"
+              }
+              p { class: "mt-3 text-base sm:text-lg leading-7 text-muted-foreground max-w-2xl mx-auto",
+                  "{series_subtitle}"
+              }
+              div { class: "mt-4 flex justify-center",
+                  a {
+                      href: "/podcast/feed.xml",
+                      target: "_blank",
+                      rel: "noopener noreferrer",
+                      class: "inline-flex items-center gap-1.5 rounded-full border border-border bg-background/80 px-3.5 py-1.5 text-xs font-medium text-muted-foreground hover:border-primary/60 hover:text-primary transition-colors",
+                      RssIcon {}
+                      "{t(lang, \"podcast.rss\")}"
+                  }
+              }
+          }
       }
       match current_episode {
           None => rsx! {
@@ -536,8 +753,14 @@ fn PodcastBody(#[props(default)] initial_slug: Option<String>) -> Element {
                                   }
                               }
 
-                              h2 { class: "text-2xl md:text-3xl font-bold tracking-tight text-foreground leading-snug",
-                                  "{active.title}"
+                              if is_detail {
+                                  h1 { class: "text-2xl md:text-3xl font-bold tracking-tight text-foreground leading-snug",
+                                      "{active.title}"
+                                  }
+                              } else {
+                                  h2 { class: "text-2xl md:text-3xl font-bold tracking-tight text-foreground leading-snug",
+                                      "{active.title}"
+                                  }
                               }
                               if !active.description.is_empty() {
                                   p { class: "mt-4 text-sm sm:text-base leading-relaxed text-muted-foreground",
@@ -630,10 +853,10 @@ fn PodcastBody(#[props(default)] initial_slug: Option<String>) -> Element {
                       }
                   }
 
-                  // ── Right column: Episode list with category badges and topic previews ──
+                  // ── Right column: Episode list with crawlable `<a href="/podcast/:slug">` links ──
                   div { class: card_class("lg:sticky lg:top-20 rounded-2xl shadow-none flex flex-col"),
                       div { class: "flex items-center justify-between px-5 pt-5 pb-3",
-                          h3 { class: "text-sm font-semibold text-foreground",
+                          h2 { class: "text-sm font-semibold text-foreground",
                               "{t(lang, \"podcast.more\")}"
                           }
                           span { class: "text-xs text-muted-foreground tabular-nums",
@@ -662,8 +885,7 @@ fn PodcastBody(#[props(default)] initial_slug: Option<String>) -> Element {
                           }
                           for episode in paged.iter() {
                               {
-                                  let ep_id = episode.id;
-                                  let click_slug = initial_slug.clone();
+                                  let ep_href = format!("/podcast/{}", episode.slug);
                                   let is_active_ep = active.id == episode.id;
                                   let indicator_class = if is_active_ep && is_playing() {
                                       "bg-primary animate-pulse"
@@ -672,28 +894,23 @@ fn PodcastBody(#[props(default)] initial_slug: Option<String>) -> Element {
                                   } else {
                                       "bg-muted-foreground/35"
                                   };
+                                  let row_class = format!(
+                                      "block w-full text-left px-5 py-4 transition-colors {}",
+                                      if is_active_ep {
+                                          "bg-primary/10"
+                                      } else {
+                                          "hover:bg-muted/60"
+                                      }
+                                  );
                                   rsx! {
-                                      button {
+                                      Link {
                                           key: "{episode.id}",
-                                          r#type: "button",
-                                          onclick: move |_| {
-                                              if active.id != ep_id {
-                                                  is_playing.set(false);
-                                              }
-                                              selected.set(Some((click_slug.clone(), ep_id)));
-                                          },
-                                          class: format_args!(
-                                              "w-full text-left px-5 py-4 transition-colors cursor-pointer {}",
-                                              if is_active_ep {
-                                                  "bg-primary/10"
-                                              } else {
-                                                  "hover:bg-muted/60"
-                                              }
-                                          ),
+                                          to: ep_href,
+                                          class: row_class,
                                           div { class: "flex items-start gap-3",
                                               div { class: "mt-1.5 shrink-0 w-2 h-2 rounded-full {indicator_class}" }
                                               div { class: "flex-auto min-w-0",
-                                                  h4 { class: format_args!(
+                                                  h3 { class: format_args!(
                                                       "text-sm font-medium line-clamp-2 leading-snug {}",
                                                       if is_active_ep { "text-primary" } else { "text-foreground" }
                                                   ),
@@ -757,6 +974,7 @@ fn PodcastBody(#[props(default)] initial_slug: Option<String>) -> Element {
               }
           },
       }
+      div { class: "mx-auto max-w-2xl", {footer} }
   }
 }
 
@@ -824,26 +1042,79 @@ mod tests {
       tags: tags.iter().map(|s| (*s).to_string()).collect(),
       link_url: None,
       link_label: None,
+      audio_bytes: None,
+      audio_mime: None,
     }
   }
 
   #[test]
-  fn resolves_episode_by_selection_then_deeplink_then_first() {
+  fn resolves_episode_by_deeplink_or_first_and_rejects_unknown_slug() {
     let eps = vec![ep(3, "ep-3", None, &[]), ep(2, "ep-2", None, &[]), ep(1, "ep-1", None, &[])];
-    assert_eq!(resolve_active_episode(&eps, None, None).map(|e| e.slug.as_str()), Some("ep-3"));
+    assert_eq!(resolve_active_episode(&eps, None).map(|e| e.slug.as_str()), Some("ep-3"));
+    assert_eq!(resolve_active_episode(&eps, Some("ep-2")).map(|e| e.slug.as_str()), Some("ep-2"));
     assert_eq!(
-      resolve_active_episode(&eps, None, Some("ep-2")).map(|e| e.slug.as_str()),
-      Some("ep-2")
+      resolve_active_episode(&eps, Some("missing")),
+      None,
+      "unknown slug must return None to trigger HTTP 404"
     );
+    assert!(resolve_active_episode(&[], None).is_none());
+    assert!(resolve_active_episode(&[], Some("ep-1")).is_none());
+  }
+
+  #[test]
+  fn podcast_index_and_episode_schemas_produce_valid_absolutized_json_ld() {
+    let mut e1 = ep(1, "paper-2612-34628", Some("论文精读"), &["Agent", "多智能体"]);
+    e1.title = "SMAT 深度对话".to_string();
+    e1.description = "深入讨论 SMAT 自管理智能体团队。".to_string();
+    e1.duration = "05:01".to_string();
+    e1.url = Some("/podcasts/paper-2612-34628/smat.mp3".to_string());
+    e1.audio_bytes = Some(4_800_000);
+    e1.audio_mime = Some("audio/mpeg".to_string());
+    e1.link_url = Some("/papers/2612.34628".to_string());
+
+    let idx_schema = podcast_index_schema("深度播客", "探索技术边界", "zh-CN", &[e1.clone()]);
+    let idx_ld =
+      widgets::page_json_ld(&idx_schema, "https://example.com/podcast", "https://example.com")
+        .expect("index json-ld");
+    let idx_val: serde_json::Value = serde_json::from_str(&idx_ld).expect("valid json");
+    assert_eq!(idx_val["@context"], "https://schema.org");
+    assert!(idx_val.get("url").is_none());
+    assert_eq!(idx_val["@graph"][0]["@type"], "PodcastSeries");
+    assert_eq!(idx_val["@graph"][0]["webFeed"], "https://example.com/podcast/feed.xml");
+    assert_eq!(idx_val["@graph"][1]["@type"], "ItemList");
     assert_eq!(
-      resolve_active_episode(&eps, Some(1), Some("ep-2")).map(|e| e.slug.as_str()),
-      Some("ep-1")
+      idx_val["@graph"][1]["itemListElement"][0]["url"],
+      "https://example.com/podcast/paper-2612-34628"
     );
+
+    let ep_schema = podcast_episode_schema("深度播客", &e1, "zh-CN");
+    let ep_ld = widgets::page_json_ld(
+      &ep_schema,
+      "https://example.com/podcast/paper-2612-34628",
+      "https://example.com",
+    )
+    .expect("episode json-ld");
+    let ep_val: serde_json::Value = serde_json::from_str(&ep_ld).expect("valid json");
+    let node = &ep_val["@graph"][0];
+    assert_eq!(node["@type"], "PodcastEpisode");
+    assert_eq!(node["url"], "https://example.com/podcast/paper-2612-34628");
+    assert_eq!(node["timeRequired"], "PT5M1S");
+    assert_eq!(node["isBasedOn"], "https://example.com/papers/2612.34628");
     assert_eq!(
-      resolve_active_episode(&eps, None, Some("missing")).map(|e| e.slug.as_str()),
-      Some("ep-3")
+      node["associatedMedia"]["contentUrl"],
+      "https://example.com/podcasts/paper-2612-34628/smat.mp3"
     );
-    assert!(resolve_active_episode(&[], None, Some("ep-1")).is_none());
+    assert_eq!(node["associatedMedia"]["encodingFormat"], "audio/mpeg");
+    assert_eq!(node["associatedMedia"]["contentSize"], "4800000");
+    assert_eq!(node["associatedMedia"]["duration"], "PT5M1S");
+    assert_eq!(node["partOfSeries"]["webFeed"], "https://example.com/podcast/feed.xml");
+    let crumbs = &ep_val["@graph"][1];
+    assert_eq!(crumbs["@type"], "BreadcrumbList");
+    assert_eq!(crumbs["itemListElement"][1]["item"], "https://example.com/podcast");
+    assert_eq!(
+      crumbs["itemListElement"][2]["item"],
+      "https://example.com/podcast/paper-2612-34628"
+    );
   }
 
   #[test]
