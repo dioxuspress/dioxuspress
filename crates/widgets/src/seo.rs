@@ -352,7 +352,7 @@ pub fn website_schema() -> serde_json::Value {
 }
 
 /// JSON-LD URL keys whose site-relative `/...` string values are expanded to absolute URLs.
-const JSON_LD_URL_KEYS: &[&str] = &["url", "contentUrl", "item", "image", "webFeed"];
+const JSON_LD_URL_KEYS: &[&str] = &["url", "contentUrl", "item", "image", "webFeed", "isBasedOn"];
 
 fn absolutize_json_urls(value: &mut serde_json::Value, base_url: &str) {
   match value {
@@ -628,7 +628,7 @@ mod tests {
             "url": "/podcast",
             "webFeed": "/podcast/feed.xml"
           },
-          "isBasedOn": "https://arxiv.org/abs/2612.34628",
+          "isBasedOn": "/papers/2612.34628",
           "protocolRelative": "//cdn.example.com/keep.png"
         },
         {
@@ -655,7 +655,7 @@ mod tests {
     );
     assert_eq!(ep["partOfSeries"]["url"], "https://example.com/podcast");
     assert_eq!(ep["partOfSeries"]["webFeed"], "https://example.com/podcast/feed.xml");
-    assert_eq!(ep["isBasedOn"], "https://arxiv.org/abs/2612.34628");
+    assert_eq!(ep["isBasedOn"], "https://example.com/papers/2612.34628");
     assert_eq!(ep["protocolRelative"], "//cdn.example.com/keep.png");
     let crumbs = &parsed["@graph"][1]["itemListElement"];
     assert_eq!(crumbs[0]["item"], "https://example.com/podcast");

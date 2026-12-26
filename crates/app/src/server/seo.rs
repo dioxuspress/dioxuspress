@@ -151,6 +151,7 @@ async fn sitemap_handler(base: String, ext: Arc<SeoExtensions>) -> axum::respons
     let r = nav_item.route.trim();
     if r.starts_with('/')
       && r != "/feed.xml"
+      && r != "/podcast/feed.xml"
       && r != "/sitemap.xml"
       && !static_paths.iter().any(|p| p == r)
     {
@@ -221,6 +222,72 @@ async fn feed_handler(base: String, ext: Arc<SeoExtensions>) -> axum::response::
   xml_response("application/atom+xml; charset=utf-8", "public, max-age=3600", xml)
 }
 
+async fn build_podcast_feed_response(
+  base: &str,
+  podcast_enabled: bool,
+) -> axum::response::Response {
+  use axum::http::StatusCode;
+  use axum::response::IntoResponse;
+
+  if !podcast_enabled {
+    return StatusCode::NOT_FOUND.into_response();
+  }
+
+  let cfg = app_core::settings::SiteConfig::load_cached(
+    app_core::utils::site_json_path().to_str().unwrap_or_default(),
+  )
+  .unwrap_or_else(|_| app_core::settings::SiteConfig::active());
+  let lang = cfg.default_language_enum();
+  let site_name = cfg.site_name_or_default();
+  let author = if cfg.author.trim().is_empty() { site_name } else { cfg.author.trim() };
+
+  let channel = widgets::PodcastFeedChannel {
+    title: format!("{} · {}", site_name, app_core::i18n::t(lang, "podcast.title")),
+    description: app_core::i18n::t(lang, "podcast.subtitle"),
+    link_path: "/podcast".to_string(),
+    self_path: "/podcast/feed.xml".to_string(),
+    language: lang.pick("zh-CN", "en-US").to_string(),
+    author: author.to_string(),
+    image_url: Some(cfg.og_image_or_default().to_string()),
+    category: Some("Technology".to_string()),
+  };
+
+  let episodes = module_podcast::server::list_episodes().await.unwrap_or_default();
+  let feed_episodes: Vec<widgets::PodcastFeedEpisode> = episodes
+    .into_iter()
+    .map(|ep| {
+      let audio_mime = ep
+        .audio_mime
+        .clone()
+        .or_else(|| {
+          ep.url.as_deref().map(|u| module_podcast::server::audio_mime_for_url(u).to_string())
+        })
+        .unwrap_or_default();
+      widgets::PodcastFeedEpisode {
+        link_path: format!("/podcast/{}", ep.slug),
+        title: ep.title,
+        description: ep.description,
+        pub_date: ep.date,
+        audio_url: ep.url.unwrap_or_default(),
+        audio_bytes: ep.audio_bytes.unwrap_or(0),
+        audio_mime,
+        duration: ep.duration,
+        category: ep.category,
+        tags: ep.tags,
+        author: ep.guest,
+      }
+    })
+    .collect();
+
+  let xml = widgets::build_podcast_rss_xml(&channel, &feed_episodes, base);
+  xml_response("application/rss+xml; charset=utf-8", "public, max-age=3600", xml)
+}
+
+async fn podcast_feed_handler(base: String) -> axum::response::Response {
+  let enabled = app_core::engines::module::default_module_engine().is_enabled("podcast");
+  build_podcast_feed_response(&base, enabled).await
+}
+
 async fn robots_handler(base: String) -> axum::response::Response {
   let body = widgets::build_robots_txt(&base);
   // robots.txt 几乎不变，6h 缓存。
@@ -239,6 +306,7 @@ pub fn mount_with_extensions(router: Router, base_url: &str, ext: SeoExtensions)
   let sitemap_ext = ext.clone();
   let feed_base = base_url.to_string();
   let feed_ext = ext;
+  let podcast_feed_base = base_url.to_string();
   let robots_base = base_url.to_string();
   router
     .route(
@@ -255,6 +323,13 @@ pub fn mount_with_extensions(router: Router, base_url: &str, ext: SeoExtensions)
         let base = feed_base.clone();
         let ext = feed_ext.clone();
         async move { feed_handler(base, ext).await }
+      }),
+    )
+    .route(
+      "/podcast/feed.xml",
+      get(move || {
+        let base = podcast_feed_base.clone();
+        async move { podcast_feed_handler(base).await }
       }),
     )
     .route(
@@ -569,6 +644,54 @@ mod tests {
       assert!(!has("/course/rust-basics/02-ownership/01-borrow-rules"), "付费课节不收录");
     }
     assert!(collect_detail_paths(|_| false).await.is_empty());
+  }
+
+  #[tokio::test]
+  async fn podcast_feed_route_returns_rss_when_enabled_and_404_when_disabled() {
+    use axum::body::Body;
+    use axum::http::{header, Request, StatusCode};
+    use tower::ServiceExt;
+
+    let disabled = build_podcast_feed_response("https://example.com", false).await;
+    assert_eq!(disabled.status(), StatusCode::NOT_FOUND);
+
+    let enabled = build_podcast_feed_response("https://example.com", true).await;
+    assert_eq!(enabled.status(), StatusCode::OK);
+    assert_eq!(
+      enabled.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+      Some("application/rss+xml; charset=utf-8")
+    );
+    assert_eq!(
+      enabled.headers().get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+      Some("public, max-age=3600")
+    );
+    let body = axum::body::to_bytes(enabled.into_body(), 256 * 1024).await.unwrap();
+    let xml = std::str::from_utf8(&body).unwrap();
+    assert!(xml.contains("<rss version=\"2.0\" xmlns:itunes="), "{xml}");
+    assert!(
+      xml.contains("<atom:link href=\"https://example.com/podcast/feed.xml\" rel=\"self\" type=\"application/rss+xml\"/>"),
+      "{xml}"
+    );
+
+    // Ensure `/podcast/feed.xml` is mounted directly on the SEO router before fallback routes,
+    // honoring `site.json` module enablement instead of falling through to SSR.
+    let router = mount(Router::new().fallback(|| async { "ssr-fallback" }), "https://example.com");
+    let resp = router
+      .oneshot(Request::builder().uri("/podcast/feed.xml").body(Body::empty()).unwrap())
+      .await
+      .unwrap();
+    let expected_enabled = app_core::engines::module::default_module_engine().is_enabled("podcast");
+    if expected_enabled {
+      assert_eq!(resp.status(), StatusCode::OK);
+      assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("application/rss+xml; charset=utf-8")
+      );
+    } else {
+      assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+      let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+      assert_ne!(&body[..], b"ssr-fallback", "route must be intercepted by SEO router");
+    }
   }
 
   /// 非根目录下 index.md(x) 的数量（根 index 是 /docs 本身，已在静态路径里）。

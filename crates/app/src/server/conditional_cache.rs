@@ -270,6 +270,34 @@ fn max_mtime_in(candidates: impl IntoIterator<Item = std::path::PathBuf>) -> u12
   candidates.into_iter().map(|p| mtime_nanos(&p)).max().unwrap_or(0)
 }
 
+/// Fold `podcasts_root` and every visible episode directory's `episode.{yaml,yml}` mtime into
+/// an order-independent stamp so in-place metadata edits immediately refresh `/podcast` and `/podcast/feed.xml` ETags.
+fn podcasts_tree_stamp(podcasts_root: &Path) -> u128 {
+  let mut acc = mtime_nanos(podcasts_root).wrapping_mul(1_000_003);
+  let Ok(rd) = std::fs::read_dir(podcasts_root) else {
+    return acc;
+  };
+  let mut count: u128 = 0;
+  for entry in rd.flatten() {
+    let path = entry.path();
+    if !path.is_dir() {
+      continue;
+    }
+    let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+      continue;
+    };
+    if name.starts_with('_') || name.starts_with('.') {
+      continue;
+    }
+    let leaf = max_mtime_in([path.clone(), path.join("episode.yaml"), path.join("episode.yml")]);
+    let mut h = fnv1a64(name.as_bytes());
+    h = fnv1a64_extend(h, &leaf.to_le_bytes());
+    acc ^= u128::from(h).wrapping_mul(6364136223846793005);
+    count += 1;
+  }
+  acc ^ count.wrapping_mul(1_000_033)
+}
+
 pub type EtagStampFn = fn(&str) -> Option<u128>;
 
 fn extra_etag_stamps_slot() -> &'static RwLock<Vec<EtagStampFn>> {
@@ -339,17 +367,7 @@ fn probe_source_stamp(path: &str) -> u128 {
       dir_stamp
     }
   } else if path == "/podcast" || path.starts_with("/podcast/") {
-    let dir_stamp = mtime_nanos(&podcasts_root);
-    if let Some(slug) = path.strip_prefix("/podcast/").filter(|s| app_core::utils::is_safe_slug(s))
-    {
-      let leaf_stamp = max_mtime_in([
-        podcasts_root.join(slug).join("episode.yaml"),
-        podcasts_root.join(slug).join("episode.yml"),
-      ]);
-      dir_stamp.wrapping_mul(1_000_003) ^ leaf_stamp
-    } else {
-      dir_stamp
-    }
+    podcasts_tree_stamp(&podcasts_root)
   } else if path == "/about" {
     let pages_dir = crate::server::active_about_pages_dir();
     let dir_stamp = mtime_nanos(&pages_dir);
@@ -718,6 +736,7 @@ mod tests {
     assert_eq!(classify_path("/case/demo"), RouteClass::AnonymousReadOnly);
     assert_eq!(classify_path("/podcast"), RouteClass::AnonymousReadOnly);
     assert_eq!(classify_path("/podcast/ai-deep-dive"), RouteClass::AnonymousReadOnly);
+    assert_eq!(classify_path("/podcast/feed.xml"), RouteClass::AnonymousReadOnly);
     assert_eq!(classify_path("/sitemap.xml"), RouteClass::AnonymousReadOnly);
     assert_eq!(classify_path("/feed.xml"), RouteClass::AnonymousReadOnly);
 
@@ -1008,5 +1027,27 @@ mod tests {
       cookie_resp.headers().get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()),
       Some("private, no-store")
     );
+  }
+
+  #[test]
+  fn podcasts_tree_stamp_changes_on_in_place_episode_yaml_edit() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let ep_dir = tmp.path().join("ep-1");
+    std::fs::create_dir_all(&ep_dir).unwrap();
+    let yaml_path = ep_dir.join("episode.yaml");
+    std::fs::write(&yaml_path, "title: v1\n").unwrap();
+    let stamp1 = podcasts_tree_stamp(tmp.path());
+
+    // Ensure mtime advances even on coarse-grained filesystems.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&yaml_path, "title: v2\n").unwrap();
+    let stamp2 = podcasts_tree_stamp(tmp.path());
+    assert_ne!(stamp1, stamp2, "editing episode.yaml in-place must invalidate podcast ETag stamp");
+
+    // Adding a hidden/draft directory must not perturb the public stamp.
+    let hidden_dir = tmp.path().join("_draft");
+    std::fs::create_dir_all(&hidden_dir).unwrap();
+    std::fs::write(hidden_dir.join("episode.yaml"), "title: draft\n").unwrap();
+    assert_ne!(stamp1, podcasts_tree_stamp(tmp.path()));
   }
 }

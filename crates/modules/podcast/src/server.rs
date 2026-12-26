@@ -29,6 +29,65 @@ pub struct Episode {
   /// Optional CTA label for `link_url`; falls back to i18n `podcast.read_source` when omitted.
   #[serde(default)]
   pub link_label: Option<String>,
+  /// Local audio file size in bytes (used for Podcast RSS `<enclosure length>` and AudioObject).
+  #[serde(default)]
+  pub audio_bytes: Option<u64>,
+  /// Audio MIME type inferred from audio URL/file extension (e.g. `"audio/mpeg"`, `"audio/mp4"`).
+  #[serde(default)]
+  pub audio_mime: Option<String>,
+}
+
+/// Infer the standard audio MIME type from an audio URL or file path extension.
+pub fn audio_mime_for_url(url: &str) -> &'static str {
+  let clean = url.split(['?', '#']).next().unwrap_or(url);
+  let ext = clean.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+  match ext.as_deref() {
+    Some("mp3" | "mpeg") => "audio/mpeg",
+    Some("m4a" | "mp4") => "audio/mp4",
+    Some("ogg" | "oga") => "audio/ogg",
+    Some("opus") => "audio/opus",
+    Some("wav") => "audio/wav",
+    Some("flac") => "audio/flac",
+    Some("aac") => "audio/aac",
+    _ => "audio/mpeg",
+  }
+}
+
+/// Format `"MM:SS"` or `"HH:MM:SS"` duration strings into Schema.org ISO 8601 duration
+/// (e.g. `"03:43"` -> `"PT3M43S"`, `"1:02:05"` -> `"PT1H2M5S"`). Returns `None` on invalid or zero input.
+pub fn format_iso8601_duration(raw: &str) -> Option<String> {
+  let trimmed = raw.trim();
+  if trimmed.is_empty() {
+    return None;
+  }
+  let parts: Vec<&str> = trimmed.split(':').collect();
+  let (hours, minutes, seconds) = match parts.as_slice() {
+    [m, s] => (0u64, m.trim().parse::<u64>().ok()?, s.trim().parse::<u64>().ok()?),
+    [h, m, s] => {
+      let hours = h.trim().parse::<u64>().ok()?;
+      let minutes = m.trim().parse::<u64>().ok()?;
+      let seconds = s.trim().parse::<u64>().ok()?;
+      if minutes >= 60 {
+        return None;
+      }
+      (hours, minutes, seconds)
+    }
+    _ => return None,
+  };
+  if seconds >= 60 || (hours == 0 && minutes == 0 && seconds == 0) {
+    return None;
+  }
+  let mut out = String::from("PT");
+  if hours > 0 {
+    out.push_str(&format!("{hours}H"));
+  }
+  if minutes > 0 {
+    out.push_str(&format!("{minutes}M"));
+  }
+  if seconds > 0 {
+    out.push_str(&format!("{seconds}S"));
+  }
+  Some(out)
 }
 
 /// YAML frontmatter 文件中的字段
@@ -116,29 +175,48 @@ fn file_date(path: &std::path::Path) -> String {
     .unwrap_or_default()
 }
 
-/// 解析 audio_url 取得最终 url。优先级：
-/// 1. http(s) -> 原样保留（无法校验）
+/// 解析 audio_url 取得最终 `(url, audio_bytes, audio_mime)`。优先级：
+/// 1. http(s) -> 原样保留（无法校验本地大小）
 /// 2. `/audio/…`、`/podcasts/…` -> 资产根下文件存在才保留；其它 `/` 开头原样保留
 /// 3. 相对路径 -> 节目目录下文件存在时为 /podcasts/<slug>/<file>
 /// 4. 空 -> 扫描目录中的音频文件
 ///
 /// `dir` 是 `<资产根>/podcasts/<slug>`。
 #[cfg(feature = "server")]
-fn resolve_audio_url(slug: &str, dir: &std::path::Path, audio_url: &str) -> Option<String> {
-  if audio_url.starts_with("http") {
-    return Some(audio_url.to_string());
-  }
-  if let Some(rel) = audio_url.strip_prefix('/') {
+fn resolve_audio_info(
+  slug: &str,
+  dir: &std::path::Path,
+  audio_url: &str,
+) -> (Option<String>, Option<u64>, Option<String>) {
+  let resolved: Option<(String, Option<PathBuf>)> = if audio_url.starts_with("http") {
+    Some((audio_url.to_string(), None))
+  } else if let Some(rel) = audio_url.strip_prefix('/') {
     if !(rel.starts_with("audio/") || rel.starts_with("podcasts/")) {
-      return Some(audio_url.to_string());
+      Some((audio_url.to_string(), None))
+    } else {
+      dir.parent().and_then(|p| p.parent()).and_then(|assets_root| {
+        let local = assets_root.join(rel);
+        local.is_file().then(|| (audio_url.to_string(), Some(local)))
+      })
     }
-    let assets_root = dir.parent()?.parent()?;
-    return assets_root.join(rel).is_file().then(|| audio_url.to_string());
+  } else if !audio_url.is_empty() {
+    let local = dir.join(audio_url);
+    local.is_file().then(|| (format!("/podcasts/{}/{}", slug, audio_url), Some(local)))
+  } else {
+    find_audio_file(dir).map(|f| {
+      let local = dir.join(&f);
+      (format!("/podcasts/{}/{}", slug, f), Some(local))
+    })
+  };
+
+  match resolved {
+    Some((url, local_path)) => {
+      let bytes = local_path.and_then(|p| fs::metadata(p).ok()).map(|m| m.len());
+      let mime = Some(audio_mime_for_url(&url).to_string());
+      (Some(url), bytes, mime)
+    }
+    None => (None, None, None),
   }
-  if !audio_url.is_empty() {
-    return dir.join(audio_url).is_file().then(|| format!("/podcasts/{}/{}", slug, audio_url));
-  }
-  find_audio_file(dir).map(|f| format!("/podcasts/{}/{}", slug, f))
 }
 
 /// Validate an optional episode cross-link URL: allow only internal paths starting with `/`
@@ -191,7 +269,7 @@ pub fn read_episode_from_dir(dir: &std::path::Path) -> Option<Episode> {
     let content = fs::read_to_string(&path).ok()?;
     let meta: EpisodeMeta = serde_yaml::from_str(&content).ok()?;
 
-    let url = resolve_audio_url(&slug, dir, &meta.audio_url);
+    let (url, audio_bytes, audio_mime) = resolve_audio_info(&slug, dir, &meta.audio_url);
 
     let id = if meta.id != 0 { meta.id } else { slug_to_id(&slug) };
     let guest = clean_opt(meta.guest);
@@ -213,12 +291,17 @@ pub fn read_episode_from_dir(dir: &std::path::Path) -> Option<Episode> {
       tags,
       link_url,
       link_label,
+      audio_bytes,
+      audio_mime,
     })
   } else {
     // === 仅有音频文件，无 YAML：推断元数据 ===
     let audio_file = find_audio_file(dir)?;
     let audio_path = dir.join(&audio_file);
-    let url = Some(format!("/podcasts/{}/{}", slug, audio_file));
+    let audio_url = format!("/podcasts/{}/{}", slug, audio_file);
+    let audio_bytes = fs::metadata(&audio_path).ok().map(|m| m.len());
+    let audio_mime = Some(audio_mime_for_url(&audio_url).to_string());
+    let url = Some(audio_url);
 
     // 标题 = 文件名（去扩展名）
     let title = std::path::Path::new(&audio_file)
@@ -240,6 +323,8 @@ pub fn read_episode_from_dir(dir: &std::path::Path) -> Option<Episode> {
       tags: vec![],
       link_url: None,
       link_label: None,
+      audio_bytes,
+      audio_mime,
     })
   }
 }
@@ -621,5 +706,57 @@ mod tests {
     let eps = scan_episodes(root);
     // 同日期下 id 大的在前
     assert_eq!(eps.iter().map(|e| e.id).collect::<Vec<_>>(), vec![5, 3, 1]);
+  }
+
+  #[test]
+  fn test_audio_mime_for_url_maps_known_extensions() {
+    assert_eq!(audio_mime_for_url("/podcasts/ep1/show.mp3"), "audio/mpeg");
+    assert_eq!(audio_mime_for_url("/podcasts/ep1/show.M4A?v=2#t=10"), "audio/mp4");
+    assert_eq!(audio_mime_for_url("/podcasts/ep1/show.ogg"), "audio/ogg");
+    assert_eq!(audio_mime_for_url("/podcasts/ep1/show.opus"), "audio/opus");
+    assert_eq!(audio_mime_for_url("/podcasts/ep1/show.wav"), "audio/wav");
+    assert_eq!(audio_mime_for_url("/podcasts/ep1/show.flac"), "audio/flac");
+    assert_eq!(audio_mime_for_url("/podcasts/ep1/show.aac"), "audio/aac");
+    assert_eq!(audio_mime_for_url("/podcasts/ep1/unknown.bin"), "audio/mpeg");
+  }
+
+  #[test]
+  fn test_format_iso8601_duration_parses_mm_ss_and_hh_mm_ss() {
+    assert_eq!(format_iso8601_duration("03:43").as_deref(), Some("PT3M43S"));
+    assert_eq!(format_iso8601_duration("05:00").as_deref(), Some("PT5M"));
+    assert_eq!(format_iso8601_duration("00:45").as_deref(), Some("PT45S"));
+    assert_eq!(format_iso8601_duration("1:02:05").as_deref(), Some("PT1H2M5S"));
+    assert_eq!(format_iso8601_duration("1:00:00").as_deref(), Some("PT1H"));
+    assert_eq!(format_iso8601_duration("00:00"), None);
+    assert_eq!(format_iso8601_duration(""), None);
+    assert_eq!(format_iso8601_duration("05:60"), None);
+    assert_eq!(format_iso8601_duration("1:60:00"), None);
+    assert_eq!(format_iso8601_duration("invalid"), None);
+  }
+
+  #[test]
+  fn test_audio_bytes_and_mime_populated_for_local_and_remote_audio() {
+    let tmp = TempDir::new().unwrap();
+    let local_dir = tmp.path().join("ep-local");
+    write_yaml(&local_dir, "id: 1\ntitle: Local\ndate: 2026-12-25\naudio_url: ep.m4a\n");
+    write_audio(&local_dir, "ep.m4a");
+    let local_ep = read_episode_from_dir(&local_dir).unwrap();
+    assert_eq!(local_ep.audio_bytes, Some(b"fake audio data".len() as u64));
+    assert_eq!(local_ep.audio_mime.as_deref(), Some("audio/mp4"));
+
+    let remote_dir = tmp.path().join("ep-remote");
+    write_yaml(
+      &remote_dir,
+      "id: 2\ntitle: Remote\ndate: 2026-12-25\naudio_url: https://cdn.example.com/a.mp3\n",
+    );
+    let remote_ep = read_episode_from_dir(&remote_dir).unwrap();
+    assert_eq!(remote_ep.audio_bytes, None);
+    assert_eq!(remote_ep.audio_mime.as_deref(), Some("audio/mpeg"));
+
+    let missing_dir = tmp.path().join("ep-missing");
+    write_yaml(&missing_dir, "id: 3\ntitle: Missing\ndate: 2026-12-25\naudio_url: gone.mp3\n");
+    let missing_ep = read_episode_from_dir(&missing_dir).unwrap();
+    assert_eq!(missing_ep.audio_bytes, None);
+    assert_eq!(missing_ep.audio_mime, None);
   }
 }

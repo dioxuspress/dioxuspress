@@ -488,6 +488,8 @@ podcast.featured = 推荐播客
 podcast.no_audio = 本期音频暂未上线
 podcast.no_results = 没有匹配当前筛选条件的节目
 podcast.read_source = 查看关联原文 →
+podcast.back_all = ← 全部播客
+podcast.rss = 订阅 RSS
 
 # docs layout & breadcrumbs
 nav.docs = 文档
