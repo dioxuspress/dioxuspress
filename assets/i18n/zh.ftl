@@ -490,6 +490,11 @@ podcast.no_results = 没有匹配当前筛选条件的节目
 podcast.read_source = 查看关联原文 →
 podcast.back_all = ← 全部播客
 podcast.rss = 订阅 RSS
+podcast.copy_rss = 复制 RSS
+podcast.copy_rss_title = 复制 RSS 链接，可在 Apple 播客（通过 URL 关注节目）或任意播客客户端订阅
+podcast.rss_copied = 已复制 RSS
+podcast.rss_copy_hint = 已复制 RSS 链接，可在 Apple 播客「资料库 → 通过 URL 关注节目」或泛用型播客客户端粘贴订阅
+podcast.rss_copy_failed = 无法自动复制，请手动复制 RSS 链接：
 
 # docs layout & breadcrumbs
 nav.docs = 文档

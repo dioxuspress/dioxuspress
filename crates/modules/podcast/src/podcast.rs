@@ -330,41 +330,187 @@ fn collect_subscribe_platforms(
 }
 
 #[component]
+fn CopyIcon() -> Element {
+  rsx! {
+      svg {
+          class: "w-3.5 h-3.5 shrink-0",
+          fill: "none",
+          stroke: "currentColor",
+          view_box: "0 0 24 24",
+          "aria-hidden": "true",
+          rect {
+              x: "9",
+              y: "9",
+              width: "13",
+              height: "13",
+              rx: "2",
+              stroke_width: "1.8",
+          }
+          path {
+              stroke_linecap: "round",
+              stroke_linejoin: "round",
+              stroke_width: "1.8",
+              d: "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1",
+          }
+      }
+  }
+}
+
+#[component]
+fn CheckIcon() -> Element {
+  rsx! {
+      svg {
+          class: "w-3.5 h-3.5 shrink-0",
+          fill: "none",
+          stroke: "currentColor",
+          view_box: "0 0 24 24",
+          "aria-hidden": "true",
+          path {
+              stroke_linecap: "round",
+              stroke_linejoin: "round",
+              stroke_width: "2.2",
+              d: "M5 13l4 4L19 7",
+          }
+      }
+  }
+}
+
+/// Build an absolute feed URL for clipboard copy (`origin` + `/podcast/feed.xml`),
+/// falling back to the normalized relative path when origin is unavailable.
+fn resolve_rss_feed_url(origin: Option<&str>, feed_path: &str) -> String {
+  let path =
+    if feed_path.starts_with('/') { feed_path.to_string() } else { format!("/{feed_path}") };
+  match origin.map(str::trim).filter(|s| s.starts_with("https://") || s.starts_with("http://")) {
+    Some(base) => format!("{}{}", base.trim_end_matches('/'), path),
+    None => path,
+  }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyRssState {
+  Idle,
+  Copied,
+  Failed,
+}
+
+#[component]
 fn PodcastSubscribeLinks(
   platforms: Vec<SubscribePlatform>,
-  rss_label: String,
+  lang: Language,
   compact: bool,
 ) -> Element {
+  let mut copy_state = use_signal(|| CopyRssState::Idle);
+  let mut copy_seq = use_signal(|| 0_u64);
+  let mut fallback_url = use_signal(|| "/podcast/feed.xml".to_string());
+
   let pad = if compact { "px-3 py-1" } else { "px-3.5 py-1.5" };
   let neutral_cls = format!(
     "inline-flex items-center gap-1.5 rounded-full border border-border bg-background/80 {pad} text-xs font-medium text-muted-foreground hover:border-primary/60 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"
   );
+  let copy_btn_cls = format!("{neutral_cls} cursor-pointer");
+  let copied_btn_cls = format!(
+    "inline-flex items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50 text-emerald-700 hover:border-emerald-300 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:border-emerald-700 {pad} text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors cursor-pointer"
+  );
   let apple_cls = format!(
     "inline-flex items-center gap-1.5 rounded-full border border-violet-200/80 bg-violet-50 text-violet-700 hover:border-violet-300 dark:border-violet-800/70 dark:bg-violet-950/50 dark:text-violet-300 dark:hover:border-violet-700 {pad} text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"
   );
+
+  let state = copy_state();
+  let is_copied = state == CopyRssState::Copied;
+  let rss_label = t(lang, "podcast.rss");
+  let copy_label =
+    if is_copied { t(lang, "podcast.rss_copied") } else { t(lang, "podcast.copy_rss") };
+  let copy_title = t(lang, "podcast.copy_rss_title");
+  let copy_hint = t(lang, "podcast.rss_copy_hint");
+  let copy_failed = t(lang, "podcast.rss_copy_failed");
+  let wrapper_cls =
+    if compact { "flex flex-col items-end gap-1.5" } else { "flex flex-col items-center gap-2" };
+  let row_cls = if compact {
+    "flex flex-wrap items-center justify-end gap-2"
+  } else {
+    "flex flex-wrap items-center justify-center gap-2.5"
+  };
+  let status_align = if compact { "text-right" } else { "text-center" };
+
   rsx! {
-      for platform in platforms.iter() {
-          a {
-              key: "platform-{platform.url}",
-              href: "{platform.url}",
-              target: "_blank",
-              rel: "noopener noreferrer",
-              class: if platform.is_apple { apple_cls.clone() } else { neutral_cls.clone() },
-              if platform.is_apple {
-                  ApplePodcastsIcon {}
-              } else {
-                  ExternalPodcastIcon {}
+      div { class: "{wrapper_cls}",
+          div { class: "{row_cls}",
+              for platform in platforms.iter() {
+                  a {
+                      key: "platform-{platform.url}",
+                      href: "{platform.url}",
+                      target: "_blank",
+                      rel: "noopener noreferrer",
+                      class: if platform.is_apple { apple_cls.clone() } else { neutral_cls.clone() },
+                      if platform.is_apple {
+                          ApplePodcastsIcon {}
+                      } else {
+                          ExternalPodcastIcon {}
+                      }
+                      "{platform.label}"
+                  }
               }
-              "{platform.label}"
+              a {
+                  href: "/podcast/feed.xml",
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                  class: "{neutral_cls}",
+                  RssIcon {}
+                  "{rss_label}"
+              }
+              button {
+                  r#type: "button",
+                  title: "{copy_title}",
+                  class: if is_copied { copied_btn_cls } else { copy_btn_cls },
+                  onclick: move |_| {
+                      let rss_url = resolve_rss_feed_url(
+                          widgets::browser::location_origin().as_deref(),
+                          "/podcast/feed.xml",
+                      );
+                      fallback_url.set(rss_url.clone());
+                      let next = copy_seq().wrapping_add(1);
+                      copy_seq.set(next);
+                      spawn(async move {
+                          if widgets::browser::copy_text(&rss_url).await {
+                              copy_state.set(CopyRssState::Copied);
+                              widgets::browser::sleep_ms(5000).await;
+                              if copy_seq() == next {
+                                  copy_state.set(CopyRssState::Idle);
+                              }
+                          } else {
+                              copy_state.set(CopyRssState::Failed);
+                          }
+                      });
+                  },
+                  if is_copied {
+                      CheckIcon {}
+                  } else {
+                      CopyIcon {}
+                  }
+                  "{copy_label}"
+              }
           }
-      }
-      a {
-          href: "/podcast/feed.xml",
-          target: "_blank",
-          rel: "noopener noreferrer",
-          class: "{neutral_cls}",
-          RssIcon {}
-          "{rss_label}"
+          p {
+              role: "status",
+              "aria-live": "polite",
+              class: match state {
+                  CopyRssState::Idle => "sr-only".to_string(),
+                  CopyRssState::Copied => {
+                      format!("text-xs text-emerald-700 dark:text-emerald-300 {status_align}")
+                  }
+                  CopyRssState::Failed => {
+                      format!("text-xs text-muted-foreground {status_align}")
+                  }
+              },
+              match state {
+                  CopyRssState::Idle => rsx! {},
+                  CopyRssState::Copied => rsx! { "{copy_hint}" },
+                  CopyRssState::Failed => rsx! {
+                      "{copy_failed} "
+                      code { class: "select-all font-mono text-foreground", "{fallback_url()}" }
+                  },
+              }
+          }
       }
   }
 }
@@ -657,12 +803,10 @@ fn PodcastBody(#[props(default)] initial_slug: Option<String>, footer: Element) 
                   class: "inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-primary transition-colors".to_string(),
                   "{t(lang, \"podcast.back_all\")}"
               }
-              div { class: "flex flex-wrap items-center gap-2",
-                  PodcastSubscribeLinks {
-                      platforms: subscribe_platforms.clone(),
-                      rss_label: t(lang, "podcast.rss"),
-                      compact: true,
-                  }
+              PodcastSubscribeLinks {
+                  platforms: subscribe_platforms.clone(),
+                  lang,
+                  compact: true,
               }
           }
       } else {
@@ -673,10 +817,10 @@ fn PodcastBody(#[props(default)] initial_slug: Option<String>, footer: Element) 
               p { class: "mt-3 text-base sm:text-lg leading-7 text-muted-foreground max-w-2xl mx-auto",
                   "{series_subtitle}"
               }
-              div { class: "mt-4 flex flex-wrap items-center justify-center gap-2.5",
+              div { class: "mt-4",
                   PodcastSubscribeLinks {
                       platforms: subscribe_platforms.clone(),
-                      rss_label: t(lang, "podcast.rss"),
+                      lang,
                       compact: false,
                   }
               }
@@ -1272,6 +1416,28 @@ mod tests {
     assert_eq!(
       crumbs["itemListElement"][2]["item"],
       "https://example.com/podcast/paper-2612-34628"
+    );
+  }
+
+  #[test]
+  fn resolves_absolute_rss_feed_url_from_origin_with_safe_fallback() {
+    assert_eq!(
+      resolve_rss_feed_url(Some("https://rustineverything.app"), "/podcast/feed.xml"),
+      "https://rustineverything.app/podcast/feed.xml"
+    );
+    assert_eq!(
+      resolve_rss_feed_url(Some("https://rustineverything.app/"), "podcast/feed.xml"),
+      "https://rustineverything.app/podcast/feed.xml"
+    );
+    assert_eq!(
+      resolve_rss_feed_url(Some("http://127.0.0.1:8080"), "/podcast/feed.xml"),
+      "http://127.0.0.1:8080/podcast/feed.xml"
+    );
+    assert_eq!(resolve_rss_feed_url(None, "/podcast/feed.xml"), "/podcast/feed.xml");
+    assert_eq!(resolve_rss_feed_url(Some("null"), "/podcast/feed.xml"), "/podcast/feed.xml");
+    assert_eq!(
+      resolve_rss_feed_url(Some("javascript:alert(1)"), "/podcast/feed.xml"),
+      "/podcast/feed.xml"
     );
   }
 

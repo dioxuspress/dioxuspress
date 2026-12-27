@@ -330,6 +330,18 @@ pub fn set_global_json(name: &str, json: &str) {
   let _ = (name, json);
 }
 
+/// 当前页面的 `origin`（如 `https://example.com`）；服务端或取不到时返回 `None`。
+pub fn location_origin() -> Option<String> {
+  #[cfg(target_arch = "wasm32")]
+  {
+    web_sys::window()?.location().origin().ok().filter(|s| !s.is_empty() && s != "null")
+  }
+  #[cfg(not(target_arch = "wasm32"))]
+  {
+    None
+  }
+}
+
 /// 写入剪贴板；浏览器拒绝（无权限、非安全上下文）时返回 `false`。
 pub async fn copy_text(text: &str) -> bool {
   #[cfg(target_arch = "wasm32")]

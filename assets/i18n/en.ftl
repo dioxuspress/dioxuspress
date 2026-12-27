@@ -490,6 +490,11 @@ podcast.no_results = No episodes match the current filters
 podcast.read_source = Read related article →
 podcast.back_all = ← All episodes
 podcast.rss = Subscribe RSS
+podcast.copy_rss = Copy RSS
+podcast.copy_rss_title = Copy RSS URL to follow by URL in Apple Podcasts or any podcast app
+podcast.rss_copied = RSS Copied
+podcast.rss_copy_hint = RSS URL copied — paste via "Follow a Show by URL" in Apple Podcasts or any podcast app
+podcast.rss_copy_failed = Clipboard unavailable — copy the RSS URL manually:
 
 # docs layout & breadcrumbs
 nav.docs = Docs
