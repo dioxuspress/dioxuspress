@@ -39,7 +39,7 @@ UPDATE_SCHEMA=1 cargo test --features server -p app-core site_schema_json_is_up_
 
 为了防止手写 JSON 时因字段名拼写错误（例如误将 `active_layout` 写成 `layout`，或将 `hero.title` 写成 `hero.titel`）被默认值静默吞没，服务端启动时会自动运行 `diagnose_site_json` 体检并以 `WARN` 日志提示，同时不阻塞正常启动：
 
-- **未知字段检测**：递归检查根对象及 `announcement`、`hero`、`features[*]`、`footer`、`annotations`、`auth`、`modules.*`、`moderation` 等全部嵌套块；
+- **未知字段检测**：递归检查根对象及 `announcement`、`hero`、`features[*]`、`footer`、`podcast`、`annotations`、`auth`、`modules.*`、`moderation` 等全部嵌套块；
 - **枚举合法性检查**：校验 `active_layout`、`default_language`、`theme`、`available_themes` 与 `auth.providers`；
 - **静态资源存在性校验**：检查 `logo`、`favicon`、`og_image` 等 `/images/*` 引用在 `assets/images` 或 `$CONTENT_DIR/images` 下是否真实存在。
 
@@ -140,6 +140,7 @@ UPDATE_SCHEMA=1 cargo test --features server -p app-core site_schema_json_is_up_
 | `footer.social` | `array` | `[]` | `{ "label": "GitHub", "url": "https://..." }` 数组；首个 GitHub 链接会自动提取到文档站顶栏右上角图标 |
 | `footer.columns` | `array` | `[]` | 结构化多列链接分组，每列含 `title`、`title_en` 与 `links: [{ "label", "label_en", "href" }]` |
 | `navigation` | `array` | `[]` | 在 `docs` 布局顶栏追加自定义导航链接，每项为 `{ "key": "nav.templates 或字面文案", "route": "/templates", "new_tab": false }`（`http(s)://` 默认新开标签页，设 `new_tab: false` 可同标签页直达兄弟站点；站内路径会自动纳入 `/sitemap.xml`） |
+| `podcast.platforms` | `array` | `[]` | `/podcast` 与 `/podcast/:slug` 顶部展示的外部播客平台订阅链接列表（紧邻内置 RSS 按钮），每项为 `{ "label": "Apple Podcasts", "label_en": "可选英文名", "url": "https://..." }`；仅接受 `https://` 链接，并自动同步注入 Schema.org `PodcastSeries.sameAs` |
 
 ---
 

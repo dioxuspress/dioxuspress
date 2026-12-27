@@ -237,6 +237,138 @@ fn RssIcon() -> Element {
   }
 }
 
+#[component]
+fn ApplePodcastsIcon() -> Element {
+  rsx! {
+      svg {
+          class: "w-3.5 h-3.5 shrink-0",
+          fill: "none",
+          stroke: "currentColor",
+          view_box: "0 0 24 24",
+          "aria-hidden": "true",
+          path {
+              stroke_linecap: "round",
+              stroke_linejoin: "round",
+              stroke_width: "1.8",
+              d: "M5.6 17.1a8.5 8.5 0 1 1 12.8 0",
+          }
+          path {
+              stroke_linecap: "round",
+              stroke_linejoin: "round",
+              stroke_width: "1.8",
+              d: "M8.5 14.8a4.8 4.8 0 1 1 7 0",
+          }
+          circle { cx: "12", cy: "11.5", r: "1.5", fill: "currentColor", stroke: "none" }
+          path {
+              stroke_linecap: "round",
+              stroke_linejoin: "round",
+              stroke_width: "2.2",
+              d: "M12 15.2v5.6",
+          }
+      }
+  }
+}
+
+#[component]
+fn ExternalPodcastIcon() -> Element {
+  rsx! {
+      svg {
+          class: "w-3.5 h-3.5 shrink-0",
+          fill: "none",
+          stroke: "currentColor",
+          view_box: "0 0 24 24",
+          "aria-hidden": "true",
+          path {
+              stroke_linecap: "round",
+              stroke_linejoin: "round",
+              stroke_width: "1.8",
+              d: "M4 14v-2a8 8 0 1 1 16 0v2",
+          }
+          rect { x: "3", y: "13", width: "4", height: "7", rx: "1.5", stroke_width: "1.8" }
+          rect { x: "17", y: "13", width: "4", height: "7", rx: "1.5", stroke_width: "1.8" }
+      }
+  }
+}
+
+/// Resolved external podcast directory button data for rendering and Schema.org `sameAs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SubscribePlatform {
+  label: String,
+  url: String,
+  is_apple: bool,
+}
+
+/// Detect whether a configured platform link targets Apple Podcasts by exact URL host or label.
+fn is_apple_podcasts_platform(url: &str, label: &str) -> bool {
+  let host = url
+    .trim()
+    .strip_prefix("https://")
+    .and_then(|rest| rest.split(['/', '?', '#', ':']).next())
+    .unwrap_or("");
+  if host.eq_ignore_ascii_case("podcasts.apple.com")
+    || host.eq_ignore_ascii_case("itunes.apple.com")
+  {
+    return true;
+  }
+  label.trim().to_ascii_lowercase().contains("apple podcast")
+}
+
+fn collect_subscribe_platforms(
+  settings: &app_core::settings::PodcastSettings,
+  lang: Language,
+) -> Vec<SubscribePlatform> {
+  settings
+    .valid_platforms()
+    .into_iter()
+    .filter_map(|p| {
+      let url = p.safe_url()?.to_string();
+      let label = p.label_for(lang).to_string();
+      let is_apple = is_apple_podcasts_platform(&url, &label);
+      Some(SubscribePlatform { label, url, is_apple })
+    })
+    .collect()
+}
+
+#[component]
+fn PodcastSubscribeLinks(
+  platforms: Vec<SubscribePlatform>,
+  rss_label: String,
+  compact: bool,
+) -> Element {
+  let pad = if compact { "px-3 py-1" } else { "px-3.5 py-1.5" };
+  let neutral_cls = format!(
+    "inline-flex items-center gap-1.5 rounded-full border border-border bg-background/80 {pad} text-xs font-medium text-muted-foreground hover:border-primary/60 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"
+  );
+  let apple_cls = format!(
+    "inline-flex items-center gap-1.5 rounded-full border border-violet-200/80 bg-violet-50 text-violet-700 hover:border-violet-300 dark:border-violet-800/70 dark:bg-violet-950/50 dark:text-violet-300 dark:hover:border-violet-700 {pad} text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"
+  );
+  rsx! {
+      for platform in platforms.iter() {
+          a {
+              key: "platform-{platform.url}",
+              href: "{platform.url}",
+              target: "_blank",
+              rel: "noopener noreferrer",
+              class: if platform.is_apple { apple_cls.clone() } else { neutral_cls.clone() },
+              if platform.is_apple {
+                  ApplePodcastsIcon {}
+              } else {
+                  ExternalPodcastIcon {}
+              }
+              "{platform.label}"
+          }
+      }
+      a {
+          href: "/podcast/feed.xml",
+          target: "_blank",
+          rel: "noopener noreferrer",
+          class: "{neutral_cls}",
+          RssIcon {}
+          "{rss_label}"
+      }
+  }
+}
+
 /// Resolve the active episode for `/podcast` (first item) or `/podcast/:slug` (exact match or `None` -> 404).
 fn resolve_active_episode<'a>(
   episodes: &'a [Episode],
@@ -254,6 +386,7 @@ fn podcast_index_schema(
   series_desc: &str,
   in_language: &str,
   episodes: &[Episode],
+  same_as: &[String],
 ) -> serde_json::Value {
   let publisher = widgets::site_name();
   let items: Vec<serde_json::Value> = episodes
@@ -269,21 +402,27 @@ fn podcast_index_schema(
       })
     })
     .collect();
+  let mut series_obj = serde_json::Map::new();
+  series_obj.insert("@type".into(), "PodcastSeries".into());
+  series_obj.insert("name".into(), series_title.into());
+  series_obj.insert("description".into(), series_desc.into());
+  series_obj.insert("url".into(), "/podcast".into());
+  series_obj.insert("webFeed".into(), "/podcast/feed.xml".into());
+  series_obj.insert("inLanguage".into(), in_language.into());
+  if !same_as.is_empty() {
+    series_obj.insert("sameAs".into(), serde_json::json!(same_as));
+  }
+  series_obj.insert(
+    "publisher".into(),
+    serde_json::json!({
+      "@type": "Organization",
+      "name": publisher,
+      "url": "/",
+    }),
+  );
   serde_json::json!({
     "@graph": [
-      {
-        "@type": "PodcastSeries",
-        "name": series_title,
-        "description": series_desc,
-        "url": "/podcast",
-        "webFeed": "/podcast/feed.xml",
-        "inLanguage": in_language,
-        "publisher": {
-          "@type": "Organization",
-          "name": publisher,
-          "url": "/",
-        },
-      },
+      serde_json::Value::Object(series_obj),
       {
         "@type": "ItemList",
         "name": series_title,
@@ -300,6 +439,7 @@ fn podcast_episode_schema(
   series_title: &str,
   ep: &Episode,
   in_language: &str,
+  same_as: &[String],
 ) -> serde_json::Value {
   let publisher = widgets::site_name();
   let ep_path = format!("/podcast/{}", ep.slug);
@@ -339,15 +479,15 @@ fn podcast_episode_schema(
     }
     episode_obj.insert("associatedMedia".into(), serde_json::Value::Object(audio_obj));
   }
-  episode_obj.insert(
-    "partOfSeries".into(),
-    serde_json::json!({
-      "@type": "PodcastSeries",
-      "name": series_title,
-      "url": "/podcast",
-      "webFeed": "/podcast/feed.xml",
-    }),
-  );
+  let mut part_of_series = serde_json::Map::new();
+  part_of_series.insert("@type".into(), "PodcastSeries".into());
+  part_of_series.insert("name".into(), series_title.into());
+  part_of_series.insert("url".into(), "/podcast".into());
+  part_of_series.insert("webFeed".into(), "/podcast/feed.xml".into());
+  if !same_as.is_empty() {
+    part_of_series.insert("sameAs".into(), serde_json::json!(same_as));
+  }
+  episode_obj.insert("partOfSeries".into(), serde_json::Value::Object(part_of_series));
   episode_obj.insert(
     "publisher".into(),
     serde_json::json!({
@@ -427,6 +567,9 @@ fn PodcastBody(#[props(default)] initial_slug: Option<String>, footer: Element) 
   let series_subtitle = t(lang, "podcast.subtitle");
   let in_language = lang.pick("zh-CN", "en-US");
   let rss_title = format!("{} · {}", widgets::site_name(), series_title);
+  let site_cfg = app_core::settings::SiteConfig::active();
+  let subscribe_platforms = collect_subscribe_platforms(&site_cfg.podcast, lang);
+  let same_as: Vec<String> = subscribe_platforms.iter().map(|p| p.url.clone()).collect();
 
   let (meta_title, meta_desc, meta_path, meta_schema, og_type, og_audio, og_audio_type) =
     match current_episode.as_ref().filter(|_| is_detail) {
@@ -444,7 +587,7 @@ fn PodcastBody(#[props(default)] initial_slug: Option<String>, footer: Element) 
           format!("{} · {}", ep.title, series_title),
           desc,
           format!("/podcast/{}", ep.slug),
-          Some(podcast_episode_schema(&series_title, ep, in_language)),
+          Some(podcast_episode_schema(&series_title, ep, in_language, &same_as)),
           Some("article".to_string()),
           ep.url.clone(),
           mime,
@@ -454,7 +597,13 @@ fn PodcastBody(#[props(default)] initial_slug: Option<String>, footer: Element) 
         series_title.clone(),
         series_subtitle.clone(),
         "/podcast".to_string(),
-        Some(podcast_index_schema(&series_title, &series_subtitle, in_language, &episodes)),
+        Some(podcast_index_schema(
+          &series_title,
+          &series_subtitle,
+          in_language,
+          &episodes,
+          &same_as,
+        )),
         None,
         None,
         None,
@@ -508,13 +657,12 @@ fn PodcastBody(#[props(default)] initial_slug: Option<String>, footer: Element) 
                   class: "inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-primary transition-colors".to_string(),
                   "{t(lang, \"podcast.back_all\")}"
               }
-              a {
-                  href: "/podcast/feed.xml",
-                  target: "_blank",
-                  rel: "noopener noreferrer",
-                  class: "inline-flex items-center gap-1.5 rounded-full border border-border bg-background/80 px-3 py-1 text-xs font-medium text-muted-foreground hover:border-primary/60 hover:text-primary transition-colors",
-                  RssIcon {}
-                  "{t(lang, \"podcast.rss\")}"
+              div { class: "flex flex-wrap items-center gap-2",
+                  PodcastSubscribeLinks {
+                      platforms: subscribe_platforms.clone(),
+                      rss_label: t(lang, "podcast.rss"),
+                      compact: true,
+                  }
               }
           }
       } else {
@@ -525,14 +673,11 @@ fn PodcastBody(#[props(default)] initial_slug: Option<String>, footer: Element) 
               p { class: "mt-3 text-base sm:text-lg leading-7 text-muted-foreground max-w-2xl mx-auto",
                   "{series_subtitle}"
               }
-              div { class: "mt-4 flex justify-center",
-                  a {
-                      href: "/podcast/feed.xml",
-                      target: "_blank",
-                      rel: "noopener noreferrer",
-                      class: "inline-flex items-center gap-1.5 rounded-full border border-border bg-background/80 px-3.5 py-1.5 text-xs font-medium text-muted-foreground hover:border-primary/60 hover:text-primary transition-colors",
-                      RssIcon {}
-                      "{t(lang, \"podcast.rss\")}"
+              div { class: "mt-4 flex flex-wrap items-center justify-center gap-2.5",
+                  PodcastSubscribeLinks {
+                      platforms: subscribe_platforms.clone(),
+                      rss_label: t(lang, "podcast.rss"),
+                      compact: false,
                   }
               }
           }
@@ -1072,7 +1217,9 @@ mod tests {
     e1.audio_mime = Some("audio/mpeg".to_string());
     e1.link_url = Some("/papers/2612.34628".to_string());
 
-    let idx_schema = podcast_index_schema("深度播客", "探索技术边界", "zh-CN", &[e1.clone()]);
+    let same_as = vec!["https://podcasts.apple.com/podcast/id6852631433".to_string()];
+    let idx_schema =
+      podcast_index_schema("深度播客", "探索技术边界", "zh-CN", &[e1.clone()], &same_as);
     let idx_ld =
       widgets::page_json_ld(&idx_schema, "https://example.com/podcast", "https://example.com")
         .expect("index json-ld");
@@ -1081,13 +1228,20 @@ mod tests {
     assert!(idx_val.get("url").is_none());
     assert_eq!(idx_val["@graph"][0]["@type"], "PodcastSeries");
     assert_eq!(idx_val["@graph"][0]["webFeed"], "https://example.com/podcast/feed.xml");
+    assert_eq!(
+      idx_val["@graph"][0]["sameAs"],
+      serde_json::json!(["https://podcasts.apple.com/podcast/id6852631433"])
+    );
     assert_eq!(idx_val["@graph"][1]["@type"], "ItemList");
     assert_eq!(
       idx_val["@graph"][1]["itemListElement"][0]["url"],
       "https://example.com/podcast/paper-2612-34628"
     );
 
-    let ep_schema = podcast_episode_schema("深度播客", &e1, "zh-CN");
+    let empty_idx = podcast_index_schema("深度播客", "探索技术边界", "zh-CN", &[e1.clone()], &[]);
+    assert!(empty_idx["@graph"][0].get("sameAs").is_none());
+
+    let ep_schema = podcast_episode_schema("深度播客", &e1, "zh-CN", &same_as);
     let ep_ld = widgets::page_json_ld(
       &ep_schema,
       "https://example.com/podcast/paper-2612-34628",
@@ -1108,6 +1262,10 @@ mod tests {
     assert_eq!(node["associatedMedia"]["contentSize"], "4800000");
     assert_eq!(node["associatedMedia"]["duration"], "PT5M1S");
     assert_eq!(node["partOfSeries"]["webFeed"], "https://example.com/podcast/feed.xml");
+    assert_eq!(
+      node["partOfSeries"]["sameAs"],
+      serde_json::json!(["https://podcasts.apple.com/podcast/id6852631433"])
+    );
     let crumbs = &ep_val["@graph"][1];
     assert_eq!(crumbs["@type"], "BreadcrumbList");
     assert_eq!(crumbs["itemListElement"][1]["item"], "https://example.com/podcast");
@@ -1115,6 +1273,55 @@ mod tests {
       crumbs["itemListElement"][2]["item"],
       "https://example.com/podcast/paper-2612-34628"
     );
+  }
+
+  #[test]
+  fn detects_apple_podcasts_by_exact_host_or_label_only() {
+    assert!(is_apple_podcasts_platform(
+      "https://podcasts.apple.com/podcast/id6852631433",
+      "Apple Podcasts"
+    ));
+    assert!(is_apple_podcasts_platform(
+      "https://podcasts.apple.com/us/podcast/show/id1",
+      "苹果播客"
+    ));
+    assert!(is_apple_podcasts_platform("https://itunes.apple.com/podcast/id1", "Show"));
+    assert!(is_apple_podcasts_platform("https://example.com/listen", "Apple Podcasts"));
+    assert!(!is_apple_podcasts_platform("https://podcasts.apple.com.evil.example/id1", "Show"));
+    assert!(!is_apple_podcasts_platform("https://www.xiaoyuzhoufm.com/podcast/1", "小宇宙"));
+  }
+
+  #[test]
+  fn collects_valid_subscribe_platforms_with_language_fallback() {
+    let settings = app_core::settings::PodcastSettings {
+      platforms: vec![
+        app_core::settings::PodcastPlatformLink {
+          label: "Apple Podcasts".to_string(),
+          label_en: None,
+          url: "https://podcasts.apple.com/podcast/id6852631433".to_string(),
+        },
+        app_core::settings::PodcastPlatformLink {
+          label: "小宇宙".to_string(),
+          label_en: Some("Xiaoyuzhou".to_string()),
+          url: "https://www.xiaoyuzhoufm.com/podcast/123".to_string(),
+        },
+        app_core::settings::PodcastPlatformLink {
+          label: "Bad".to_string(),
+          label_en: None,
+          url: "javascript:alert(1)".to_string(),
+        },
+      ],
+    };
+
+    let zh = collect_subscribe_platforms(&settings, Language::Zh);
+    assert_eq!(zh.len(), 2);
+    assert!(zh[0].is_apple);
+    assert_eq!(zh[0].label, "Apple Podcasts");
+    assert!(!zh[1].is_apple);
+    assert_eq!(zh[1].label, "小宇宙");
+
+    let en = collect_subscribe_platforms(&settings, Language::En);
+    assert_eq!(en[1].label, "Xiaoyuzhou");
   }
 
   #[test]

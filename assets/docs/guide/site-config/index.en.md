@@ -39,7 +39,7 @@ UPDATE_SCHEMA=1 cargo test --features server -p app-core site_schema_json_is_up_
 
 To prevent handwritten JSON typos (such as writing `layout` instead of `active_layout`, or `hero.titel` instead of `hero.title`) from being silently ignored by `serde` defaults, the server runs `diagnose_site_json` at boot and logs structured `WARN` messages without blocking startup:
 
-- **Unknown field detection** across the root object and all nested blocks (`announcement`, `hero`, `features[*]`, `footer`, `annotations`, `auth`, `modules.*`, `moderation`);
+- **Unknown field detection** across the root object and all nested blocks (`announcement`, `hero`, `features[*]`, `footer`, `podcast`, `annotations`, `auth`, `modules.*`, `moderation`);
 - **Enum validation** for `active_layout`, `default_language`, `theme`, `available_themes`, and `auth.providers`;
 - **Asset existence checks** ensuring `/images/*` paths referenced by `logo`, `favicon`, and `og_image` exist under `$CONTENT_DIR/images` or `assets/images`.
 
@@ -138,6 +138,7 @@ Unset text fields fall back to `hero.*` keys in `assets/i18n/{zh,en}.ftl`:
 | `footer.social` | `array` | `[]` | Array of `{ "label": "GitHub", "url": "https://..." }`; the first GitHub URL also populates the top-right GitHub icon in `docs` layout |
 | `footer.columns` | `array` | `[]` | Multi-column link groups with `title`, `title_en`, and `links: [{ "label", "label_en", "href" }]` |
 | `navigation` | `array` | `[]` | Custom topbar links in `docs` layout: `{ "key": "nav.templates or literal label", "route": "/templates", "new_tab": false }` (`http(s)://` opens in a new tab by default; set `new_tab: false` for same-tab sibling domains; internal routes are automatically added to `/sitemap.xml`) |
+| `podcast.platforms` | `array` | `[]` | External podcast directory subscribe links rendered alongside the built-in RSS button on `/podcast` and `/podcast/:slug`: `{ "label": "Apple Podcasts", "label_en": "Optional EN label", "url": "https://..." }`. Accepts `https://` URLs only and populates Schema.org `PodcastSeries.sameAs` |
 
 ---
 

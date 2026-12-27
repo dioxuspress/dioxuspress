@@ -468,6 +468,46 @@
       ],
       "type": "object"
     },
+    "PodcastPlatformLink": {
+      "description": "单个外部播客平台订阅入口。",
+      "properties": {
+        "label": {
+          "description": "平台展示名称（中文或默认语言，如 `\"Apple Podcasts\"`、`\"小宇宙\"`）。",
+          "type": "string"
+        },
+        "label_en": {
+          "default": null,
+          "description": "平台展示名称英文覆盖（可选；未配置时复用 `label`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "外部平台订阅链接（仅允许安全的 `https://` 地址）。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "url"
+      ],
+      "type": "object"
+    },
+    "PodcastSettings": {
+      "description": "播客页面配置（Apple Podcasts、Spotify、小宇宙等外部订阅入口）。",
+      "properties": {
+        "platforms": {
+          "default": [],
+          "description": "外部播客平台订阅链接列表（按顺序展示在 `/podcast` 订阅栏，并同步注入 Schema.org `sameAs`）。",
+          "items": {
+            "$ref": "#/$defs/PodcastPlatformLink"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "SocialLink": {
       "description": "页脚外部社交或社区链接。",
       "properties": {
@@ -713,6 +753,13 @@
       "default": "/images/og-default.jpg",
       "description": "默认 Open Graph / Twitter 分享图路径（默认 `\"/images/og-default.jpg\"`）。",
       "type": "string"
+    },
+    "podcast": {
+      "$ref": "#/$defs/PodcastSettings",
+      "default": {
+        "platforms": []
+      },
+      "description": "播客页面配置（外部平台订阅链接等）。"
     },
     "site_description": {
       "default": "",

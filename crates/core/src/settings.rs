@@ -128,6 +128,9 @@ pub struct SiteConfig {
   /// 页脚口号、版权、ICP 备案号与外部社交链接。
   #[serde(default)]
   pub footer: FooterSettings,
+  /// 播客页面配置（外部平台订阅链接等）。
+  #[serde(default)]
+  pub podcast: PodcastSettings,
   /// 段落标注（Annotation）按资源类型的启用开关。
   #[serde(default)]
   pub annotations: AnnotationsSettings,
@@ -359,6 +362,64 @@ pub struct SocialLink {
   pub label: String,
   /// 完整外部链接地址。
   pub url: String,
+}
+
+/// 播客页面配置（Apple Podcasts、Spotify、小宇宙等外部订阅入口）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct PodcastSettings {
+  /// 外部播客平台订阅链接列表（按顺序展示在 `/podcast` 订阅栏，并同步注入 Schema.org `sameAs`）。
+  #[serde(default)]
+  pub platforms: Vec<PodcastPlatformLink>,
+}
+
+impl PodcastSettings {
+  /// 返回过滤掉空文案或非法 URL 后的有效外部订阅平台列表。
+  pub fn valid_platforms(&self) -> Vec<&PodcastPlatformLink> {
+    self
+      .platforms
+      .iter()
+      .filter(|p| non_empty_str(Some(p.label.as_str())).is_some() && p.safe_url().is_some())
+      .collect()
+  }
+}
+
+/// 单个外部播客平台订阅入口。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct PodcastPlatformLink {
+  /// 平台展示名称（中文或默认语言，如 `"Apple Podcasts"`、`"小宇宙"`）。
+  pub label: String,
+  /// 平台展示名称英文覆盖（可选；未配置时复用 `label`）。
+  #[serde(default)]
+  pub label_en: Option<String>,
+  /// 外部平台订阅链接（仅允许安全的 `https://` 地址）。
+  pub url: String,
+}
+
+impl PodcastPlatformLink {
+  /// 按界面语言返回平台展示名称（英文未配置时回退默认名称）。
+  pub fn label_for(&self, lang: Language) -> &str {
+    let fallback = non_empty_str(Some(self.label.as_str())).unwrap_or("");
+    match lang {
+      Language::En => non_empty_str(self.label_en.as_deref()).unwrap_or(fallback),
+      Language::Zh => fallback,
+    }
+  }
+
+  /// 校验并返回安全的 `https://` 订阅链接（拒绝非 HTTPS、含空白/控制字符或缺少域名的地址）。
+  pub fn safe_url(&self) -> Option<&str> {
+    let trimmed = self.url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+      return None;
+    }
+    let rest = trimmed.strip_prefix("https://")?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() || host.starts_with('.') || host.ends_with('.') || !host.contains('.') {
+      return None;
+    }
+    Some(trimmed)
+  }
 }
 
 /// 段落标注（Annotation）按资源类型的启用开关（需 `accounts` 特性档位）。
@@ -838,6 +899,7 @@ const KNOWN_ROOT_KEYS: &[&str] = &[
   "hero",
   "features",
   "footer",
+  "podcast",
   "annotations",
   "navigation",
   "auth",
@@ -868,6 +930,8 @@ const KNOWN_FOOTER_KEYS: &[&str] =
 const KNOWN_SOCIAL_KEYS: &[&str] = &["label", "url"];
 const KNOWN_FOOTER_COL_KEYS: &[&str] = &["title", "title_en", "links"];
 const KNOWN_FOOTER_LINK_KEYS: &[&str] = &["label", "label_en", "href"];
+const KNOWN_PODCAST_KEYS: &[&str] = &["platforms"];
+const KNOWN_PODCAST_PLATFORM_KEYS: &[&str] = &["label", "label_en", "url"];
 const KNOWN_ANNOTATIONS_KEYS: &[&str] = &["course", "doc", "blog"];
 const KNOWN_NAV_KEYS: &[&str] = &["key", "route", "new_tab"];
 const KNOWN_AUTH_KEYS: &[&str] = &["enabled", "providers"];
@@ -968,6 +1032,21 @@ pub fn diagnose_site_json(
       }
     }
   }
+  if let Some(podcast) = root_obj.get("podcast").and_then(|v| v.as_object()) {
+    check_object_keys(podcast, "podcast", KNOWN_PODCAST_KEYS, &mut diags);
+    if let Some(platforms) = podcast.get("platforms").and_then(|v| v.as_array()) {
+      for (idx, item) in platforms.iter().enumerate() {
+        if let Some(obj) = item.as_object() {
+          check_object_keys(
+            obj,
+            &format!("podcast.platforms[{idx}]"),
+            KNOWN_PODCAST_PLATFORM_KEYS,
+            &mut diags,
+          );
+        }
+      }
+    }
+  }
   if let Some(ann_cfg) = root_obj.get("annotations").and_then(|v| v.as_object()) {
     check_object_keys(ann_cfg, "annotations", KNOWN_ANNOTATIONS_KEYS, &mut diags);
   }
@@ -1055,6 +1134,24 @@ pub fn diagnose_site_json(
       diags.push(ConfigDiagnostic {
         field: "auth.providers".to_string(),
         message: format!("unknown auth provider {trimmed:?} (ignored)"),
+      });
+    }
+  }
+
+  for (idx, platform) in cfg.podcast.platforms.iter().enumerate() {
+    if non_empty_str(Some(platform.label.as_str())).is_none() {
+      diags.push(ConfigDiagnostic {
+        field: format!("podcast.platforms[{idx}].label"),
+        message: "podcast platform label must not be empty (entry ignored)".to_string(),
+      });
+    }
+    if platform.safe_url().is_none() {
+      diags.push(ConfigDiagnostic {
+        field: format!("podcast.platforms[{idx}].url"),
+        message: format!(
+          "podcast platform url {:?} must be a valid https:// URL (entry ignored)",
+          platform.url
+        ),
       });
     }
   }
@@ -1160,6 +1257,7 @@ impl Default for SiteConfig {
       hero: HeroSettings::default(),
       features: vec![],
       footer: FooterSettings::default(),
+      podcast: PodcastSettings::default(),
       annotations: AnnotationsSettings::default(),
       navigation: vec![],
       auth: AuthSettings::default(),
@@ -1707,5 +1805,67 @@ mod tests {
       external_new_tab.resolved_href(Language::En),
       "https://github.com/dioxuspress/dioxuspress"
     );
+  }
+
+  #[test]
+  fn podcast_platforms_validate_https_urls_and_bilingual_labels() {
+    let json = r#"{
+      "podcast": {
+        "platforms": [
+          {
+            "label": "Apple Podcasts",
+            "url": " https://podcasts.apple.com/podcast/id6852631433 "
+          },
+          {
+            "label": "小宇宙",
+            "label_en": "Xiaoyuzhou",
+            "url": "https://www.xiaoyuzhoufm.com/podcast/123"
+          },
+          {
+            "label": "Bad Scheme",
+            "url": "javascript:alert(1)"
+          },
+          {
+            "label": "Insecure",
+            "url": "http://example.com/show"
+          },
+          {
+            "label": "   ",
+            "url": "https://example.com/empty-label"
+          }
+        ]
+      }
+    }"#;
+    let cfg: SiteConfig = serde_json::from_str(json).expect("valid podcast config");
+    let valid = cfg.podcast.valid_platforms();
+    assert_eq!(valid.len(), 2);
+    assert_eq!(valid[0].label_for(Language::Zh), "Apple Podcasts");
+    assert_eq!(valid[0].label_for(Language::En), "Apple Podcasts");
+    assert_eq!(valid[0].safe_url(), Some("https://podcasts.apple.com/podcast/id6852631433"));
+    assert_eq!(valid[1].label_for(Language::Zh), "小宇宙");
+    assert_eq!(valid[1].label_for(Language::En), "Xiaoyuzhou");
+    assert_eq!(valid[1].safe_url(), Some("https://www.xiaoyuzhoufm.com/podcast/123"));
+
+    let diags = diagnose_site_json(json, None, None);
+    let fields: Vec<&str> = diags.iter().map(|d| d.field.as_str()).collect();
+    assert!(fields.contains(&"podcast.platforms[2].url"), "{diags:#?}");
+    assert!(fields.contains(&"podcast.platforms[3].url"), "{diags:#?}");
+    assert!(fields.contains(&"podcast.platforms[4].label"), "{diags:#?}");
+    assert!(!fields.contains(&"podcast.platforms[0].url"), "{diags:#?}");
+    assert!(!fields.contains(&"podcast.platforms[1].url"), "{diags:#?}");
+  }
+
+  #[test]
+  fn diagnose_site_json_catches_podcast_typos() {
+    let raw = r#"{
+      "podcast": {
+        "platform": [],
+        "platforms": [{ "label": "Apple Podcasts", "href": "https://podcasts.apple.com/podcast/id1", "url": "https://podcasts.apple.com/podcast/id1" }]
+      }
+    }"#;
+    let diags = diagnose_site_json(raw, None, None);
+    let fields: Vec<&str> = diags.iter().map(|d| d.field.as_str()).collect();
+    assert!(fields.contains(&"podcast.platform"), "{diags:#?}");
+    assert!(fields.contains(&"podcast.platforms[0].href"), "{diags:#?}");
   }
 }
