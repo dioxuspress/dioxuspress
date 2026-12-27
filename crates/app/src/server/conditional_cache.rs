@@ -270,10 +270,17 @@ fn max_mtime_in(candidates: impl IntoIterator<Item = std::path::PathBuf>) -> u12
   candidates.into_iter().map(|p| mtime_nanos(&p)).max().unwrap_or(0)
 }
 
-/// Fold `podcasts_root` and every visible episode directory's `episode.{yaml,yml}` mtime into
-/// an order-independent stamp so in-place metadata edits immediately refresh `/podcast` and `/podcast/feed.xml` ETags.
+/// Fold `podcasts_root`, optional show cover (`cover.{jpg,jpeg,png}`), and every visible episode
+/// directory's `episode.{yaml,yml}` mtime into an order-independent stamp so in-place edits
+/// immediately refresh `/podcast` and `/podcast/feed.xml` ETags.
 fn podcasts_tree_stamp(podcasts_root: &Path) -> u128 {
-  let mut acc = mtime_nanos(podcasts_root).wrapping_mul(1_000_003);
+  let cover_mtime = max_mtime_in([
+    podcasts_root.join("cover.jpg"),
+    podcasts_root.join("cover.jpeg"),
+    podcasts_root.join("cover.png"),
+  ]);
+  let mut acc =
+    mtime_nanos(podcasts_root).wrapping_mul(1_000_003) ^ cover_mtime.wrapping_mul(1_000_037);
   let Ok(rd) = std::fs::read_dir(podcasts_root) else {
     return acc;
   };
@@ -1043,6 +1050,16 @@ mod tests {
     std::fs::write(&yaml_path, "title: v2\n").unwrap();
     let stamp2 = podcasts_tree_stamp(tmp.path());
     assert_ne!(stamp1, stamp2, "editing episode.yaml in-place must invalidate podcast ETag stamp");
+
+    // Adding or updating root show cover art must also refresh the stamp.
+    let stamp_before_cover = podcasts_tree_stamp(tmp.path());
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(tmp.path().join("cover.jpg"), b"cover-v1").unwrap();
+    let stamp_with_cover = podcasts_tree_stamp(tmp.path());
+    assert_ne!(
+      stamp_before_cover, stamp_with_cover,
+      "adding podcasts/cover.jpg must invalidate podcast ETag stamp"
+    );
 
     // Adding a hidden/draft directory must not perturb the public stamp.
     let hidden_dir = tmp.path().join("_draft");

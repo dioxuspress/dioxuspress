@@ -128,6 +128,34 @@ fn get_podcasts_root() -> PathBuf {
 #[cfg(feature = "server")]
 const AUDIO_EXTENSIONS: &[&str] = &["m4a", "mp3", "wav", "ogg", "flac", "aac", "opus", "mpeg"];
 
+/// Square show artwork filenames auto-detected at the podcasts root for Podcast RSS `<itunes:image>`.
+#[cfg(feature = "server")]
+const COVER_CANDIDATES: &[&str] = &["cover.jpg", "cover.jpeg", "cover.png"];
+
+/// Probe a podcasts directory for a square show cover file (`cover.{jpg,jpeg,png}`).
+#[cfg(feature = "server")]
+pub fn resolve_podcast_cover_in(dir: &std::path::Path) -> Option<String> {
+  COVER_CANDIDATES
+    .iter()
+    .find(|name| dir.join(name).is_file())
+    .map(|name| format!("/podcasts/{name}"))
+}
+
+/// Resolve square podcast cover artwork (`/podcasts/cover.{jpg,jpeg,png}`) from the active
+/// content directory first, falling back to bundled `assets/podcasts/`.
+#[cfg(feature = "server")]
+pub fn podcast_cover_url() -> Option<String> {
+  let primary = get_podcasts_root();
+  if let Some(url) = resolve_podcast_cover_in(&primary) {
+    return Some(url);
+  }
+  let fallback = app_core::utils::get_asset_root().join("podcasts");
+  if fallback != primary {
+    return resolve_podcast_cover_in(&fallback);
+  }
+  None
+}
+
 /// server-only: 扫描节目目录中的音频文件，按文件名升序返回第一个
 #[cfg(feature = "server")]
 fn find_audio_file(dir: &std::path::Path) -> Option<String> {
@@ -758,5 +786,22 @@ mod tests {
     let missing_ep = read_episode_from_dir(&missing_dir).unwrap();
     assert_eq!(missing_ep.audio_bytes, None);
     assert_eq!(missing_ep.audio_mime, None);
+  }
+
+  #[test]
+  fn test_resolve_podcast_cover_priority_and_scan_ignores_cover() {
+    let tmp = TempDir::new().unwrap();
+    assert_eq!(resolve_podcast_cover_in(tmp.path()), None);
+
+    std::fs::write(tmp.path().join("cover.png"), b"png").unwrap();
+    assert_eq!(resolve_podcast_cover_in(tmp.path()).as_deref(), Some("/podcasts/cover.png"));
+
+    std::fs::write(tmp.path().join("cover.jpeg"), b"jpeg").unwrap();
+    assert_eq!(resolve_podcast_cover_in(tmp.path()).as_deref(), Some("/podcasts/cover.jpeg"));
+
+    std::fs::write(tmp.path().join("cover.jpg"), b"jpg").unwrap();
+    assert_eq!(resolve_podcast_cover_in(tmp.path()).as_deref(), Some("/podcasts/cover.jpg"));
+
+    assert!(scan_episodes(tmp.path()).is_empty());
   }
 }

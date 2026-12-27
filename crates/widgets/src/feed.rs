@@ -258,6 +258,37 @@ fn rss_pub_date(raw: &str) -> Option<String> {
   None
 }
 
+/// Convert `"MM:SS"`, `"HH:MM:SS"`, or integer-second durations into Apple Podcasts' recommended
+/// integer-second string (e.g. `"05:01"` -> `"301"`, `"1:02:05"` -> `"3725"`).
+/// Falls back to the trimmed raw string for non-standard non-empty inputs; returns `None` for empty/zero.
+fn rss_duration_value(raw: &str) -> Option<String> {
+  let trimmed = raw.trim();
+  if trimmed.is_empty() {
+    return None;
+  }
+  if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+    let secs = trimmed.parse::<u64>().ok()?;
+    return (secs > 0).then(|| secs.to_string());
+  }
+  let parts: Vec<&str> = trimmed.split(':').collect();
+  let total_secs = match parts.as_slice() {
+    [m, s] => match (m.trim().parse::<u64>(), s.trim().parse::<u64>()) {
+      (Ok(mins), Ok(secs)) if secs < 60 => mins.checked_mul(60)?.checked_add(secs),
+      _ => return Some(trimmed.to_string()),
+    },
+    [h, m, s] => {
+      match (h.trim().parse::<u64>(), m.trim().parse::<u64>(), s.trim().parse::<u64>()) {
+        (Ok(hours), Ok(mins), Ok(secs)) if mins < 60 && secs < 60 => {
+          hours.checked_mul(3600)?.checked_add(mins.checked_mul(60)?)?.checked_add(secs)
+        }
+        _ => return Some(trimmed.to_string()),
+      }
+    }
+    _ => return Some(trimmed.to_string()),
+  }?;
+  (total_secs > 0).then(|| total_secs.to_string())
+}
+
 /// Build a Podcast RSS 2.0 feed with iTunes & Atom extensions (`/podcast/feed.xml`).
 ///
 /// Episodes without a non-empty `audio_url` are skipped because podcast clients require
@@ -275,7 +306,7 @@ pub fn build_podcast_rss_xml(
 
   out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
   out.push_str(
-    "<rss version=\"2.0\" xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n",
+    "<rss version=\"2.0\" xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n",
   );
   out.push_str("  <channel>\n");
   out.push_str(&format!("    <title>{}</title>\n", xml_escape(channel.title.trim())));
@@ -307,6 +338,7 @@ pub fn build_podcast_rss_xml(
     ));
   }
   out.push_str("    <itunes:explicit>false</itunes:explicit>\n");
+  out.push_str("    <itunes:type>episodic</itunes:type>\n");
   if let Some(img) = channel.image_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
     let img_abs = resolve_feed_url(img, base_url);
     let img_esc = xml_escape(&img_abs);
@@ -344,11 +376,8 @@ pub fn build_podcast_rss_xml(
       ep.audio_bytes,
       xml_escape(mime)
     ));
-    if !ep.duration.trim().is_empty() {
-      out.push_str(&format!(
-        "      <itunes:duration>{}</itunes:duration>\n",
-        xml_escape(ep.duration.trim())
-      ));
+    if let Some(dur) = rss_duration_value(&ep.duration) {
+      out.push_str(&format!("      <itunes:duration>{}</itunes:duration>\n", xml_escape(&dur)));
     }
     out.push_str("      <itunes:explicit>false</itunes:explicit>\n");
     if let Some(author) = ep.author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -597,6 +626,7 @@ mod tests {
     let xml = build_podcast_rss_xml(&channel, &episodes, "https://example.com/");
     assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
     assert!(xml.contains("xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\""), "{xml}");
+    assert!(xml.contains("xmlns:content=\"http://purl.org/rss/1.0/modules/content/\""), "{xml}");
     assert!(xml.contains("xmlns:atom=\"http://www.w3.org/2005/Atom\""), "{xml}");
     assert!(xml.contains("<title>Site · Deep Podcast</title>"), "{xml}");
     assert!(
@@ -613,12 +643,13 @@ mod tests {
     );
     assert!(xml.contains("<itunes:category text=\"Technology\"/>"), "{xml}");
     assert!(xml.contains("<itunes:explicit>false</itunes:explicit>"), "{xml}");
+    assert!(xml.contains("<itunes:type>episodic</itunes:type>"), "{xml}");
     assert!(
       xml.contains("<lastBuildDate>Fri, 25 Dec 2026 00:00:00 +0000</lastBuildDate>"),
       "{xml}"
     );
 
-    // EP1 present with escaped title/desc, RFC 2822 pubDate, enclosure, duration, tags
+    // EP1 present with escaped title/desc, RFC 2822 pubDate, enclosure, integer-second duration, tags
     assert!(xml.contains("<title>EP1 &amp; Deep Dive</title>"), "{xml}");
     assert!(
       xml.contains("<guid isPermaLink=\"true\">https://example.com/podcast/ep-1</guid>"),
@@ -630,7 +661,7 @@ mod tests {
       xml.contains("<enclosure url=\"https://example.com/podcasts/ep-1/ep1.mp3\" length=\"5432100\" type=\"audio/mpeg\"/>"),
       "{xml}"
     );
-    assert!(xml.contains("<itunes:duration>05:01</itunes:duration>"), "{xml}");
+    assert!(xml.contains("<itunes:duration>301</itunes:duration>"), "{xml}");
     assert!(xml.contains("<itunes:author>Alice</itunes:author>"), "{xml}");
     assert!(xml.contains("<category>Paper Deep Dive</category>"), "{xml}");
     assert!(xml.contains("<itunes:keywords>AI, Rust &amp; Systems</itunes:keywords>"), "{xml}");
@@ -638,15 +669,28 @@ mod tests {
     // Episode without audio is skipped
     assert!(!xml.contains("No Audio Yet"), "{xml}");
 
-    // Remote episode keeps external audio URL and RFC 3339 -> RFC 2822 conversion
+    // Remote episode keeps external audio URL, integer-second duration, and RFC 3339 -> RFC 2822 conversion
     assert!(
       xml.contains(
         "<enclosure url=\"https://cdn.example.com/audio.m4a\" length=\"0\" type=\"audio/mp4\"/>"
       ),
       "{xml}"
     );
+    assert!(xml.contains("<itunes:duration>3725</itunes:duration>"), "{xml}");
     assert!(xml.contains("<pubDate>Wed, 23 Dec 2026 08:30:00 +0000</pubDate>"), "{xml}");
     assert_eq!(xml.matches("<item>").count(), 2);
     assert!(xml.ends_with("</rss>\n"));
+  }
+
+  #[test]
+  fn rss_duration_value_converts_clock_strings_to_seconds() {
+    assert_eq!(rss_duration_value("05:01").as_deref(), Some("301"));
+    assert_eq!(rss_duration_value("22:11").as_deref(), Some("1331"));
+    assert_eq!(rss_duration_value("1:02:05").as_deref(), Some("3725"));
+    assert_eq!(rss_duration_value("420").as_deref(), Some("420"));
+    assert_eq!(rss_duration_value("00:00"), None);
+    assert_eq!(rss_duration_value("0"), None);
+    assert_eq!(rss_duration_value("   "), None);
+    assert_eq!(rss_duration_value("about 5m").as_deref(), Some("about 5m"));
   }
 }

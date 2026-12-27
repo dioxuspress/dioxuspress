@@ -248,7 +248,8 @@ async fn build_podcast_feed_response(
     self_path: "/podcast/feed.xml".to_string(),
     language: lang.pick("zh-CN", "en-US").to_string(),
     author: author.to_string(),
-    image_url: Some(cfg.og_image_or_default().to_string()),
+    image_url: module_podcast::server::podcast_cover_url()
+      .or_else(|| Some(cfg.og_image_or_default().to_string())),
     category: Some("Technology".to_string()),
   };
 
@@ -668,6 +669,7 @@ mod tests {
     let body = axum::body::to_bytes(enabled.into_body(), 256 * 1024).await.unwrap();
     let xml = std::str::from_utf8(&body).unwrap();
     assert!(xml.contains("<rss version=\"2.0\" xmlns:itunes="), "{xml}");
+    assert!(xml.contains("<itunes:type>episodic</itunes:type>"), "{xml}");
     assert!(
       xml.contains("<atom:link href=\"https://example.com/podcast/feed.xml\" rel=\"self\" type=\"application/rss+xml\"/>"),
       "{xml}"
