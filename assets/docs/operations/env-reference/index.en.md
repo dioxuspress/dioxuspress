@@ -21,6 +21,7 @@ DioxusPress follows 12-Factor App boundaries: **public branding and structure be
 | `CONTENT_WATCH_INTERVAL_SECS` | All | Optional | `5` (`0` disables polling; `SIGHUP` remains active) | Polling interval in seconds for `CONTENT_DIR` `.git/HEAD`, `site.json`, and directory mtime zero-downtime hot reload |
 | `SEARCH_INDEX_DIR` | All | Optional | `./data/search-index` | Persistent directory for Tantivy segments and `manifest.json` |
 | `RUST_LOG` | All | Optional | `info` | `tracing-subscriber` filter directive (e.g. `info,app_core=debug,sqlx=warn`) |
+| `PODCAST_OWNER_EMAIL` | All | Optional | Unset (omitted) | Optional `<itunes:owner><itunes:email>` contact for `/podcast/feed.xml` ownership verification (e.g. Xiaoyuzhou / Spotify); omitted by default to avoid publishing personal email addresses |
 
 :::warning Match Hostnames Exactly for Local OAuth
 When OAuth sign-in is enabled, open the exact hostname configured in `BASE_URL` (e.g. `http://127.0.0.1:8080`). Visiting `http://localhost:8080` while `BASE_URL` uses `127.0.0.1` prevents the browser from returning the `oauth_pkce` cookie on callback.

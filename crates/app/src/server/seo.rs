@@ -251,6 +251,7 @@ async fn build_podcast_feed_response(
     image_url: module_podcast::server::podcast_cover_url()
       .or_else(|| Some(cfg.og_image_or_default().to_string())),
     category: Some("Technology".to_string()),
+    owner_email: std::env::var("PODCAST_OWNER_EMAIL").ok(),
   };
 
   let episodes = module_podcast::server::list_episodes().await.unwrap_or_default();

@@ -21,6 +21,7 @@ DioxusPress 严格遵循十二要素应用（12-Factor App）规范：**站点�
 | `CONTENT_WATCH_INTERVAL_SECS` | 全部档位 | 可选 | `5`（设为 `0` 关闭轮询，仅响应 `SIGHUP`） | 挂载 `CONTENT_DIR` 时的节流变更探测周期（秒），检测到 `.git/HEAD`、`site.json` 或内容目录更新时自动零停机热刷新 |
 | `SEARCH_INDEX_DIR` | 全部档位 | 可选 | `./data/search-index` | Tantivy 全文索引与增量清单持久化目录；容器部署建议挂载独立 Volume 以加速重启校验 |
 | `RUST_LOG` | 全部档位 | 可选 | `info` | `tracing-subscriber` 日志过滤表达式（如 `info,app_core=debug,sqlx=warn`） |
+| `PODCAST_OWNER_EMAIL` | 全部档位 | 可选 | 未设置（默认省略） | 播客 RSS（`/podcast/feed.xml`）的 `<itunes:owner><itunes:email>` 所有者邮箱，仅在需通过小宇宙 / Spotify 等平台邮箱验证码认领 RSS 时按需配置；留空时完全省略该标签以保护隐私 |
 
 :::warning 本地开发 `localhost` 与 `127.0.0.1` 混用陷阱
 配置了 OAuth 登录时，浏览器访问地址的 Host **必须与 `BASE_URL` 完全一致**。若 `BASE_URL=http://127.0.0.1:8080` 而你在浏览器打开 `http://localhost:8080`，OAuth 回调回跳到 `127.0.0.1` 时将无法读取 `localhost` 域下的 `oauth_pkce` Cookie，导致授权校验失败。
