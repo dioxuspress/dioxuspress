@@ -10,7 +10,8 @@ use dioxus::prelude::*;
 use dioxus::router::Link;
 use dioxus_shadcn::{
   badge_class, card_class, Alert, AlertDescription, AlertVariant, BadgeVariant, Button, ButtonSize,
-  ButtonVariant, Empty, EmptyDescription, Spinner, SpinnerSize,
+  ButtonVariant, Dialog, DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogTitle,
+  DialogTrigger, DismissBehavior, Empty, EmptyDescription, Spinner, SpinnerSize,
 };
 
 const PAGE_SIZE: usize = 8;
@@ -386,6 +387,24 @@ fn resolve_rss_feed_url(origin: Option<&str>, feed_path: &str) -> String {
   }
 }
 
+/// Convert an absolute `https://` or `http://` RSS URL into a `podcast://` feed deep link
+/// recognized by native podcast apps (e.g. Apple Podcasts on macOS/iOS).
+fn podcast_app_url(rss_url: &str) -> Option<String> {
+  if rss_url.chars().any(char::is_control) {
+    return None;
+  }
+  let trimmed = rss_url.trim();
+  if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+    return None;
+  }
+  let rest = trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("http://"))?;
+  let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+  if host.is_empty() || host.starts_with('.') || host.ends_with('.') {
+    return None;
+  }
+  Some(format!("podcast://{rest}"))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CopyRssState {
   Idle,
@@ -396,14 +415,56 @@ enum CopyRssState {
 #[component]
 fn PodcastSubscribeLinks(
   platforms: Vec<SubscribePlatform>,
+  initial_rss_url: String,
   lang: Language,
   compact: bool,
 ) -> Element {
+  let mut modal_open = use_signal(|| false);
   let mut copy_state = use_signal(|| CopyRssState::Idle);
   let mut copy_seq = use_signal(|| 0_u64);
-  let mut fallback_url = use_signal(|| "/podcast/feed.xml".to_string());
+  let mut rss_url = use_signal(move || initial_rss_url.clone());
+
+  // Post-hydration origin sync so preview/local deployments without BASE_URL still show
+  // a full absolute RSS URL and `podcast://` link without causing SSR hydration mismatch.
+  use_effect(move || {
+    if let Some(origin) = widgets::browser::location_origin() {
+      let resolved = resolve_rss_feed_url(Some(&origin), "/podcast/feed.xml");
+      if rss_url() != resolved {
+        rss_url.set(resolved);
+      }
+    }
+  });
+
+  let trigger_copy = move |_: MouseEvent| {
+    let origin_url =
+      resolve_rss_feed_url(widgets::browser::location_origin().as_deref(), "/podcast/feed.xml");
+    let target = if origin_url.starts_with("https://") || origin_url.starts_with("http://") {
+      if rss_url() != origin_url {
+        rss_url.set(origin_url.clone());
+      }
+      origin_url
+    } else {
+      rss_url()
+    };
+    let next = copy_seq().wrapping_add(1);
+    copy_seq.set(next);
+    spawn(async move {
+      if widgets::browser::copy_text(&target).await {
+        copy_state.set(CopyRssState::Copied);
+        widgets::browser::sleep_ms(5000).await;
+        if copy_seq() == next {
+          copy_state.set(CopyRssState::Idle);
+        }
+      } else {
+        copy_state.set(CopyRssState::Failed);
+      }
+    });
+  };
 
   let pad = if compact { "px-3 py-1" } else { "px-3.5 py-1.5" };
+  let subscribe_btn_cls = format!(
+    "inline-flex items-center gap-1.5 rounded-full border border-primary/40 bg-primary/10 {pad} text-xs font-medium text-primary hover:bg-primary/15 hover:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors cursor-pointer"
+  );
   let neutral_cls = format!(
     "inline-flex items-center gap-1.5 rounded-full border border-border bg-background/80 {pad} text-xs font-medium text-muted-foreground hover:border-primary/60 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"
   );
@@ -411,15 +472,21 @@ fn PodcastSubscribeLinks(
   let copied_btn_cls = format!(
     "inline-flex items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50 text-emerald-700 hover:border-emerald-300 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:border-emerald-700 {pad} text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors cursor-pointer"
   );
-  let apple_cls = format!(
-    "inline-flex items-center gap-1.5 rounded-full border border-violet-200/80 bg-violet-50 text-violet-700 hover:border-violet-300 dark:border-violet-800/70 dark:bg-violet-950/50 dark:text-violet-300 dark:hover:border-violet-700 {pad} text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"
-  );
+  let modal_copy_btn_cls = "inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground hover:border-primary/60 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors cursor-pointer";
+  let modal_copied_btn_cls = "inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-200/80 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors cursor-pointer";
+  let apple_cls = "inline-flex items-center gap-1.5 rounded-full border border-violet-200/80 bg-violet-50 px-3.5 py-1.5 text-xs font-medium text-violet-700 hover:border-violet-300 dark:border-violet-800/70 dark:bg-violet-950/50 dark:text-violet-300 dark:hover:border-violet-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors";
+  let modal_platform_cls = "inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3.5 py-1.5 text-xs font-medium text-foreground hover:border-primary/60 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors";
 
   let state = copy_state();
   let is_copied = state == CopyRssState::Copied;
-  let rss_label = t(lang, "podcast.rss");
+  let current_rss_url = rss_url();
+  let app_deep_link = podcast_app_url(&current_rss_url);
+  let has_apple = platforms.iter().any(|p| p.is_apple);
+  let subscribe_label = t(lang, "podcast.subscribe");
   let copy_label =
     if is_copied { t(lang, "podcast.rss_copied") } else { t(lang, "podcast.copy_rss") };
+  let modal_copy_label =
+    if is_copied { t(lang, "podcast.subscribe_copied") } else { t(lang, "podcast.subscribe_copy") };
   let copy_title = t(lang, "podcast.copy_rss_title");
   let copy_hint = t(lang, "podcast.rss_copy_hint");
   let copy_failed = t(lang, "podcast.rss_copy_failed");
@@ -431,84 +498,193 @@ fn PodcastSubscribeLinks(
     "flex flex-wrap items-center justify-center gap-2.5"
   };
   let status_align = if compact { "text-right" } else { "text-center" };
+  let show_inline_status = !modal_open() && state != CopyRssState::Idle;
 
   rsx! {
       div { class: "{wrapper_cls}",
-          div { class: "{row_cls}",
-              for platform in platforms.iter() {
-                  a {
-                      key: "platform-{platform.url}",
-                      href: "{platform.url}",
-                      target: "_blank",
-                      rel: "noopener noreferrer",
-                      class: if platform.is_apple { apple_cls.clone() } else { neutral_cls.clone() },
-                      if platform.is_apple {
-                          ApplePodcastsIcon {}
+          Dialog {
+              open: modal_open(),
+              on_open_change: move |v| modal_open.set(v),
+              div { class: "{row_cls}",
+                  DialogTrigger {
+                      class: "{subscribe_btn_cls}",
+                      RssIcon {}
+                      "{subscribe_label}"
+                  }
+                  button {
+                      r#type: "button",
+                      title: "{copy_title}",
+                      class: if is_copied { copied_btn_cls } else { copy_btn_cls },
+                      onclick: trigger_copy,
+                      if is_copied {
+                          CheckIcon {}
                       } else {
-                          ExternalPodcastIcon {}
+                          CopyIcon {}
                       }
-                      "{platform.label}"
+                      "{copy_label}"
                   }
               }
-              a {
-                  href: "/podcast/feed.xml",
-                  target: "_blank",
-                  rel: "noopener noreferrer",
-                  class: "{neutral_cls}",
-                  RssIcon {}
-                  "{rss_label}"
+              DialogOverlay {
+                  class: "z-[60] bg-slate-900/50 backdrop-blur-xs overflow-hidden overscroll-contain",
+                  dismiss: DismissBehavior { escape_key: true, outside_pointer: true, focus_outside: false },
               }
-              button {
-                  r#type: "button",
-                  title: "{copy_title}",
-                  class: if is_copied { copied_btn_cls } else { copy_btn_cls },
-                  onclick: move |_| {
-                      let rss_url = resolve_rss_feed_url(
-                          widgets::browser::location_origin().as_deref(),
-                          "/podcast/feed.xml",
-                      );
-                      fallback_url.set(rss_url.clone());
-                      let next = copy_seq().wrapping_add(1);
-                      copy_seq.set(next);
-                      spawn(async move {
-                          if widgets::browser::copy_text(&rss_url).await {
-                              copy_state.set(CopyRssState::Copied);
-                              widgets::browser::sleep_ms(5000).await;
-                              if copy_seq() == next {
-                                  copy_state.set(CopyRssState::Idle);
-                              }
-                          } else {
-                              copy_state.set(CopyRssState::Failed);
+              DialogContent {
+                  class: "z-[60] w-[calc(100%-2rem)] max-w-lg max-h-[85vh] overflow-y-auto overscroll-contain gap-4 rounded-2xl p-6 text-left",
+                  div { class: "pr-8 space-y-1",
+                      DialogTitle { class: "text-base font-semibold text-foreground",
+                          "{t(lang, \"podcast.subscribe_title\")}"
+                      }
+                      DialogDescription { class: "text-xs leading-relaxed text-muted-foreground",
+                          "{t(lang, \"podcast.subscribe_desc\")}"
+                      }
+                  }
+                  DialogClose { class: "text-xl leading-none text-muted-foreground hover:text-foreground cursor-pointer",
+                      span { "aria-hidden": "true", "×" }
+                      span { class: "sr-only", "{t(lang, \"podcast.subscribe_close\")}" }
+                  }
+
+                  // RSS feed URL + 1-click copy + native podcast:// deep link
+                  div { class: "space-y-2",
+                      p { class: "text-xs font-medium text-foreground",
+                          "{t(lang, \"podcast.subscribe_rss_label\")}"
+                      }
+                      div { class: "flex items-center gap-2",
+                          input {
+                              r#type: "text",
+                              readonly: true,
+                              value: "{current_rss_url}",
+                              "aria-label": "{t(lang, \"podcast.subscribe_rss_label\")}",
+                              class: "min-w-0 flex-1 rounded-lg border border-border bg-muted/50 px-3 py-2 font-mono text-xs text-foreground select-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                           }
-                      });
-                  },
-                  if is_copied {
-                      CheckIcon {}
-                  } else {
-                      CopyIcon {}
+                          button {
+                              r#type: "button",
+                              class: if is_copied { modal_copied_btn_cls } else { modal_copy_btn_cls },
+                              onclick: trigger_copy,
+                              if is_copied {
+                                  CheckIcon {}
+                              } else {
+                                  CopyIcon {}
+                              }
+                              "{modal_copy_label}"
+                          }
+                      }
+                      p { class: "text-xs leading-relaxed text-muted-foreground",
+                          "{t(lang, \"podcast.subscribe_browser_note\")}"
+                      }
+                      if modal_open() && state != CopyRssState::Idle {
+                          p {
+                              role: "status",
+                              "aria-live": "polite",
+                              class: if is_copied {
+                                  "text-xs text-emerald-700 dark:text-emerald-300"
+                              } else {
+                                  "text-xs text-amber-700 dark:text-amber-300"
+                              },
+                              if is_copied {
+                                  "{t(lang, \"podcast.subscribe_copied_note\")}"
+                              } else {
+                                  "{t(lang, \"podcast.subscribe_copy_failed\")}"
+                              }
+                          }
+                      }
+                      if let Some(deep_link) = app_deep_link {
+                          div { class: "pt-1",
+                              a {
+                                  href: "{deep_link}",
+                                  class: "inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:border-primary/60 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors",
+                                  ExternalPodcastIcon {}
+                                  "{t(lang, \"podcast.subscribe_open_app\")}"
+                              }
+                          }
+                      }
                   }
-                  "{copy_label}"
+
+                  // Persistent device-specific follow-by-URL steps
+                  div { class: "rounded-xl border border-border/70 bg-muted/40 p-3.5 space-y-2",
+                      p { class: "text-xs font-semibold text-foreground",
+                          "{t(lang, \"podcast.subscribe_steps_title\")}"
+                      }
+                      ul { class: "space-y-1.5 text-xs leading-relaxed text-muted-foreground",
+                          li {
+                              span { class: "font-medium text-foreground", "{t(lang, \"podcast.subscribe_step_macos_label\")}" }
+                              " "
+                              "{t(lang, \"podcast.subscribe_step_macos\")}"
+                          }
+                          li {
+                              span { class: "font-medium text-foreground", "{t(lang, \"podcast.subscribe_step_ios_label\")}" }
+                              " "
+                              "{t(lang, \"podcast.subscribe_step_ios\")}"
+                          }
+                          li {
+                              span { class: "font-medium text-foreground", "{t(lang, \"podcast.subscribe_step_other_label\")}" }
+                              " "
+                              "{t(lang, \"podcast.subscribe_step_other\")}"
+                          }
+                      }
+                  }
+
+                  // External podcast directories (Apple Podcasts, Xiaoyuzhou, Spotify, etc.)
+                  if !platforms.is_empty() {
+                      div { class: "space-y-2",
+                          p { class: "text-xs font-medium text-foreground",
+                              "{t(lang, \"podcast.subscribe_platforms_label\")}"
+                          }
+                          div { class: "flex flex-wrap items-center gap-2",
+                              for platform in platforms.iter() {
+                                  a {
+                                      key: "platform-{platform.url}",
+                                      href: "{platform.url}",
+                                      target: "_blank",
+                                      rel: "noopener noreferrer",
+                                      class: if platform.is_apple { apple_cls } else { modal_platform_cls },
+                                      if platform.is_apple {
+                                          ApplePodcastsIcon {}
+                                      } else {
+                                          ExternalPodcastIcon {}
+                                      }
+                                      "{platform.label}"
+                                  }
+                              }
+                          }
+                          if has_apple {
+                              p { class: "text-xs leading-relaxed text-muted-foreground",
+                                  "{t(lang, \"podcast.subscribe_apple_region_note\")}"
+                              }
+                          }
+                      }
+                  }
+
+                  // Subtle raw XML link for developers and feed validators
+                  div { class: "flex items-center justify-between border-t border-border/70 pt-3",
+                      a {
+                          href: "/podcast/feed.xml",
+                          target: "_blank",
+                          rel: "noopener noreferrer",
+                          class: "inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors",
+                          "{t(lang, \"podcast.subscribe_raw_xml\")}"
+                      }
+                  }
               }
           }
           p {
               role: "status",
               "aria-live": "polite",
-              class: match state {
-                  CopyRssState::Idle => "sr-only".to_string(),
-                  CopyRssState::Copied => {
-                      format!("text-xs text-emerald-700 dark:text-emerald-300 {status_align}")
-                  }
-                  CopyRssState::Failed => {
-                      format!("text-xs text-muted-foreground {status_align}")
-                  }
+              class: if !show_inline_status {
+                  "sr-only".to_string()
+              } else if is_copied {
+                  format!("text-xs text-emerald-700 dark:text-emerald-300 {status_align}")
+              } else {
+                  format!("text-xs text-muted-foreground {status_align}")
               },
-              match state {
-                  CopyRssState::Idle => rsx! {},
-                  CopyRssState::Copied => rsx! { "{copy_hint}" },
-                  CopyRssState::Failed => rsx! {
-                      "{copy_failed} "
-                      code { class: "select-all font-mono text-foreground", "{fallback_url()}" }
-                  },
+              if show_inline_status {
+                  match state {
+                      CopyRssState::Idle => rsx! {},
+                      CopyRssState::Copied => rsx! { "{copy_hint}" },
+                      CopyRssState::Failed => rsx! {
+                          "{copy_failed} "
+                          code { class: "select-all font-mono text-foreground", "{current_rss_url}" }
+                      },
+                  }
               }
           }
       }
@@ -686,6 +862,12 @@ fn PodcastBody(#[props(default)] initial_slug: Option<String>, footer: Element) 
   let episodes_res =
     use_server_future(|| async move { list_episodes().await.unwrap_or_default() })?;
   let episodes: Vec<Episode> = episodes_res().unwrap_or_default();
+  let base_url_res =
+    use_server_future(|| async move { widgets::get_seo_base_url().await.unwrap_or_default() })?;
+  let initial_rss_url = resolve_rss_feed_url(
+    base_url_res().as_deref().map(str::trim).filter(|s| !s.is_empty()),
+    "/podcast/feed.xml",
+  );
   let mut is_playing = use_signal(|| false);
   let mut active_category = use_signal::<Option<String>>(|| None);
   let mut active_tag = use_signal::<Option<String>>(|| None);
@@ -805,6 +987,7 @@ fn PodcastBody(#[props(default)] initial_slug: Option<String>, footer: Element) 
               }
               PodcastSubscribeLinks {
                   platforms: subscribe_platforms.clone(),
+                  initial_rss_url: initial_rss_url.clone(),
                   lang,
                   compact: true,
               }
@@ -820,6 +1003,7 @@ fn PodcastBody(#[props(default)] initial_slug: Option<String>, footer: Element) 
               div { class: "mt-4",
                   PodcastSubscribeLinks {
                       platforms: subscribe_platforms.clone(),
+                      initial_rss_url: initial_rss_url.clone(),
                       lang,
                       compact: false,
                   }
@@ -1439,6 +1623,25 @@ mod tests {
       resolve_rss_feed_url(Some("javascript:alert(1)"), "/podcast/feed.xml"),
       "/podcast/feed.xml"
     );
+  }
+
+  #[test]
+  fn converts_absolute_rss_url_to_podcast_deep_link_safely() {
+    assert_eq!(
+      podcast_app_url("https://rustineverything.app/podcast/feed.xml").as_deref(),
+      Some("podcast://rustineverything.app/podcast/feed.xml")
+    );
+    assert_eq!(
+      podcast_app_url("http://127.0.0.1:8080/podcast/feed.xml").as_deref(),
+      Some("podcast://127.0.0.1:8080/podcast/feed.xml")
+    );
+    assert_eq!(podcast_app_url("/podcast/feed.xml"), None);
+    assert_eq!(podcast_app_url(""), None);
+    assert_eq!(podcast_app_url("https:///podcast/feed.xml"), None);
+    assert_eq!(podcast_app_url("https://example.com/feed.xml\n"), None);
+    assert_eq!(podcast_app_url("https://example.com/feed\n.xml"), None);
+    assert_eq!(podcast_app_url("https://example.com/feed xml"), None);
+    assert_eq!(podcast_app_url("javascript:alert(1)"), None);
   }
 
   #[test]

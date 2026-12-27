@@ -6,7 +6,7 @@ edition = "2021"
 [dependencies]
 widgets = { path = "../../widgets" }
 dioxus = { workspace = true, features = ["fullstack", "router"] }
-dioxus-shadcn = { workspace = true, features = ["alert", "badge", "button", "card", "empty", "spinner"] }
+dioxus-shadcn = { workspace = true, features = ["alert", "badge", "button", "card", "dialog", "empty", "spinner"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true, optional = true }

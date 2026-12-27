@@ -140,7 +140,7 @@ UPDATE_SCHEMA=1 cargo test --features server -p app-core site_schema_json_is_up_
 | `footer.social` | `array` | `[]` | `{ "label": "GitHub", "url": "https://..." }` 数组；首个 GitHub 链接会自动提取到文档站顶栏右上角图标 |
 | `footer.columns` | `array` | `[]` | 结构化多列链接分组，每列含 `title`、`title_en` 与 `links: [{ "label", "label_en", "href" }]` |
 | `navigation` | `array` | `[]` | 在 `docs` 布局顶栏追加自定义导航链接，每项为 `{ "key": "nav.templates 或字面文案", "route": "/templates", "new_tab": false }`（`http(s)://` 默认新开标签页，设 `new_tab: false` 可同标签页直达兄弟站点；站内路径会自动纳入 `/sitemap.xml`） |
-| `podcast.platforms` | `array` | `[]` | `/podcast` 与 `/podcast/:slug` 顶部展示的外部播客平台订阅链接列表（紧邻内置 RSS 按钮），每项为 `{ "label": "Apple Podcasts", "label_en": "可选英文名", "url": "https://..." }`；仅接受 `https://` 链接，并自动同步注入 Schema.org `PodcastSeries.sameAs` |
+| `podcast.platforms` | `array` | `[]` | `/podcast` 与 `/podcast/:slug` 订阅弹窗内展示的外部播客平台链接列表，每项为 `{ "label": "Apple Podcasts", "label_en": "可选英文名", "url": "https://..." }`；仅接受 `https://` 链接，并自动同步注入 Schema.org `PodcastSeries.sameAs` |
 
 ---
 

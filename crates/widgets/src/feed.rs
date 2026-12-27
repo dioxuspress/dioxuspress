@@ -202,6 +202,10 @@ pub struct PodcastFeedChannel {
   pub image_url: Option<String>,
   /// Optional iTunes primary category (e.g. `"Technology"`).
   pub category: Option<String>,
+  /// Optional owner email for `<itunes:owner><itunes:email>` directory verification
+  /// (e.g. Xiaoyuzhou / Spotify ownership checks). Omitted by default for privacy.
+  #[serde(default)]
+  pub owner_email: Option<String>,
 }
 
 /// Episode metadata for [`build_podcast_rss_xml`].
@@ -235,6 +239,30 @@ fn resolve_feed_url(url: &str, base_url: &str) -> String {
   } else {
     join_url(base_url, url)
   }
+}
+
+/// Validate an optional podcast owner email for `<itunes:owner><itunes:email>`.
+/// Rejects control chars, embedded whitespace, or malformed addresses lacking a domain dot.
+fn clean_owner_email(raw: Option<&str>) -> Option<&str> {
+  let raw = raw?;
+  if raw.chars().any(char::is_control) {
+    return None;
+  }
+  let trimmed = raw.trim();
+  if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+    return None;
+  }
+  let (local, domain) = trimmed.split_once('@')?;
+  if local.is_empty()
+    || domain.is_empty()
+    || domain.contains('@')
+    || domain.starts_with('.')
+    || domain.ends_with('.')
+    || !domain.contains('.')
+  {
+    return None;
+  }
+  Some(trimmed)
 }
 
 /// Convert `YYYY-MM-DD`, RFC 3339, or RFC 2822 timestamps into RSS 2.0 RFC 2822 format.
@@ -330,6 +358,14 @@ pub fn build_podcast_rss_xml(
       "    <itunes:author>{}</itunes:author>\n",
       xml_escape(channel.author.trim())
     ));
+  }
+  if let Some(email) = clean_owner_email(channel.owner_email.as_deref()) {
+    let owner_name =
+      if !channel.author.trim().is_empty() { channel.author.trim() } else { channel.title.trim() };
+    out.push_str("    <itunes:owner>\n");
+    out.push_str(&format!("      <itunes:name>{}</itunes:name>\n", xml_escape(owner_name)));
+    out.push_str(&format!("      <itunes:email>{}</itunes:email>\n", xml_escape(email)));
+    out.push_str("    </itunes:owner>\n");
   }
   if !channel.description.trim().is_empty() {
     out.push_str(&format!(
@@ -580,6 +616,7 @@ mod tests {
       author: "DioxusPress".to_string(),
       image_url: Some("/images/og-default.jpg".to_string()),
       category: Some("Technology".to_string()),
+      owner_email: None,
     };
     let episodes = vec![
       PodcastFeedEpisode {
@@ -644,6 +681,7 @@ mod tests {
     assert!(xml.contains("<itunes:category text=\"Technology\"/>"), "{xml}");
     assert!(xml.contains("<itunes:explicit>false</itunes:explicit>"), "{xml}");
     assert!(xml.contains("<itunes:type>episodic</itunes:type>"), "{xml}");
+    assert!(!xml.contains("<itunes:owner>"), "owner tag must be omitted by default: {xml}");
     assert!(
       xml.contains("<lastBuildDate>Fri, 25 Dec 2026 00:00:00 +0000</lastBuildDate>"),
       "{xml}"
@@ -680,6 +718,41 @@ mod tests {
     assert!(xml.contains("<pubDate>Wed, 23 Dec 2026 08:30:00 +0000</pubDate>"), "{xml}");
     assert_eq!(xml.matches("<item>").count(), 2);
     assert!(xml.ends_with("</rss>\n"));
+  }
+
+  #[test]
+  fn podcast_rss_emits_itunes_owner_only_for_valid_email() {
+    let mut channel = PodcastFeedChannel {
+      title: "Show".to_string(),
+      description: "Desc".to_string(),
+      link_path: "/podcast".to_string(),
+      self_path: "/podcast/feed.xml".to_string(),
+      language: "zh-CN".to_string(),
+      author: "Host & Co".to_string(),
+      image_url: None,
+      category: None,
+      owner_email: Some("  podcast@example.com  ".to_string()),
+    };
+    let xml = build_podcast_rss_xml(&channel, &[], "https://example.com");
+    assert!(xml.contains("<itunes:owner>"), "{xml}");
+    assert!(xml.contains("<itunes:name>Host &amp; Co</itunes:name>"), "{xml}");
+    assert!(xml.contains("<itunes:email>podcast@example.com</itunes:email>"), "{xml}");
+
+    for invalid in [
+      "",
+      "   ",
+      "no-at-sign",
+      "a@b",
+      "a@b.",
+      "a@.b",
+      "a b@example.com",
+      "a@example.com\n",
+      "a@b@c.com",
+    ] {
+      channel.owner_email = Some(invalid.to_string());
+      let bad_xml = build_podcast_rss_xml(&channel, &[], "https://example.com");
+      assert!(!bad_xml.contains("<itunes:owner>"), "invalid email {invalid:?} leaked: {bad_xml}");
+    }
   }
 
   #[test]
