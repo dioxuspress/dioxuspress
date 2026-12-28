@@ -189,6 +189,11 @@
             "href": "https://ui.dioxuspress.dev"
           },
           {
+            "label": "Dioxus UI Pro 商业模板",
+            "label_en": "Dioxus UI Pro",
+            "href": "https://pro.dioxuspress.dev"
+          },
+          {
             "label": "GitHub 源码",
             "label_en": "GitHub",
             "href": "https://github.com/dioxuspress/dioxuspress"
