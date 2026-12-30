@@ -40,12 +40,12 @@ To pull upstream DioxusPress releases cleanly with zero merge conflicts, keep yo
 
 Mount `/srv/my-site-content` read-only at `/app/content` (`CONTENT_DIR=/app/content`):
 - **Brand image overlay**: Requests to `/images/*` check `$CONTENT_DIR/images/` first and gracefully fall back to built-in `assets/images/`;
-- **Zero-downtime incremental hot reload (`SIGHUP`)**: Publishing new docs, blog posts, or course lessons only requires syncing the content repo on the host and sending `SIGHUP` (`docker kill --signal=HUP dioxuspress-app`). Without dropping a single active TCP connection, the server atomically refreshes `site.json`, directory caches, and weak `ETag` epochs while incrementally updating Tantivy segments in the background (and even without `SIGHUP`, the built-in `CONTENT_DIR` watcher reconciles changes within 5 seconds).
+- **Zero-downtime incremental hot reload (`SIGHUP`)**: Publishing new docs, blog posts, or course lessons only requires syncing the content repo on the host and signalling `server` inside the container via `docker exec` (**avoid `docker kill --signal=HUP`**, because Docker's `ContainerKill` API cancels `restart: unless-stopped` supervision). Without dropping a single active TCP connection, the server atomically refreshes `site.json`, directory caches, and weak `ETag` epochs while incrementally updating Tantivy segments in the background (and even without `SIGHUP`, the built-in `CONTENT_DIR` watcher reconciles changes within 5 seconds).
 
 ```bash
-# Zero-downtime content release (no image rebuild, 0 dropped connections)
+# Zero-downtime content release (no image rebuild, 0 dropped connections, preserves restart policy)
 git -C /srv/my-site-content pull --ff-only
-docker kill --signal=HUP dioxuspress-app
+docker exec dioxuspress-app sh -c 'for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = "server" ] && kill -HUP "${p#/proc/}"; done'
 ```
 
 ## 3. Persistent Volumes & Backup Checklist

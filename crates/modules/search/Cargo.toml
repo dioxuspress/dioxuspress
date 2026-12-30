@@ -13,6 +13,7 @@ app-core = { path = "../../core" }
 widgets = { path = "../../widgets" }
 sea-orm = { workspace = true, optional = true }
 serde_yaml = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 tantivy = { workspace = true, optional = true }
 tantivy-jieba = { workspace = true, optional = true }
 tracing = { workspace = true }
@@ -26,6 +27,7 @@ server = [
     "dep:tokio",
     "dep:sea-orm",
     "dep:serde_yaml",
+    "dep:sha2",
     "dep:tantivy",
     "dep:tantivy-jieba",
     "app-core/server",

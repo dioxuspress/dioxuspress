@@ -4,10 +4,12 @@
 //! 输出格式 [`IndexedDocument`] 与引擎层的 schema 一一对应。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::text::{markdown_to_plain, truncate_chars};
 
@@ -33,9 +35,9 @@ pub struct VersionedDoc {
 ///
 /// - `files`：文件来源 (`blog`/`doc`/`embedded` 等) 的 `doc_uid → mtime_secs`，
 ///   用于 mtime 差分（mtime 不变 → 跳过；不同 → upsert；磁盘缺失 → delete）。
-/// - `dyn_uids`：动态来源（cases / topics 等）uid 集合，仅用于检测删除：
-///   动态来源每次都全量 upsert（没有可靠的 version key），但靠 manifest
-///   记录上次见过的 uid 集合，本次缺失的 → delete。
+/// - `dyn_hashes`：动态来源（cases / courses / topics / 宿主注册的异步 DB 来源等）
+///   的 `doc_uid → 128-bit content hash (32-char hex)`，仅在新增或内容实际变更时
+///   才 upsert，避免定时增量刷新对未变动态文档反复建 writer 写段。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexManifest {
   #[serde(default = "default_manifest_version")]
@@ -43,7 +45,7 @@ pub struct IndexManifest {
   #[serde(default)]
   pub files: BTreeMap<String, u64>,
   #[serde(default)]
-  pub dyn_uids: BTreeSet<String>,
+  pub dyn_hashes: BTreeMap<String, String>,
 }
 
 fn default_manifest_version() -> u32 {
@@ -52,34 +54,44 @@ fn default_manifest_version() -> u32 {
 
 impl Default for IndexManifest {
   fn default() -> Self {
-    Self { version: Self::CURRENT_VERSION, files: BTreeMap::new(), dyn_uids: BTreeSet::new() }
+    Self { version: Self::CURRENT_VERSION, files: BTreeMap::new(), dyn_hashes: BTreeMap::new() }
   }
 }
 
 impl IndexManifest {
   pub const FILE_NAME: &'static str = "manifest.json";
-  /// 索引字段生成规则变更时递增版本号，触发存量索引在下次刷新时重跑一次文件 upsert。
-  pub const CURRENT_VERSION: u32 = 3;
+  /// 索引字段生成规则或清单格式变更时递增版本号，触发存量索引在下次刷新时平滑重建基线。
+  /// v4：将 `dyn_uids` 升级为 `dyn_hashes`，跳过未变更动态文档的无效重复 upsert。
+  pub const CURRENT_VERSION: u32 = 4;
 
-  /// 加载磁盘上的清单；不存在、解析失败或版本过期时返回默认空清单（触发全量刷新）。
-  pub fn load(dir: &Path) -> Self {
+  /// 加载磁盘上的清单，同时返回磁盘是否已存在有效的当前版本清单。
+  /// 不存在、解析失败或版本过期时返回 `(Self::default(), false)`（触发一次平滑同步）。
+  pub fn load_with_status(dir: &Path) -> (Self, bool) {
     let path = dir.join(Self::FILE_NAME);
     let Ok(raw) = std::fs::read_to_string(&path) else {
-      return Self::default();
+      return (Self::default(), false);
     };
-    let parsed: Self = serde_json::from_str(&raw).unwrap_or_else(|e| {
-      tracing::warn!(path = %path.display(), error = %e, "search: manifest parse failed, treating as empty");
-      Self::default()
-    });
+    let parsed: Self = match serde_json::from_str(&raw) {
+      Ok(p) => p,
+      Err(e) => {
+        tracing::warn!(path = %path.display(), error = %e, "search: manifest parse failed, treating as empty");
+        return (Self::default(), false);
+      }
+    };
     if parsed.version != Self::CURRENT_VERSION {
       tracing::info!(
         old_version = parsed.version,
         new_version = Self::CURRENT_VERSION,
-        "search: manifest schema bumped, scheduling full file re-upsert"
+        "search: manifest schema bumped, scheduling baseline refresh"
       );
-      return Self::default();
+      return (Self::default(), false);
     }
-    parsed
+    (parsed, true)
+  }
+
+  /// 加载磁盘上的清单；不存在、解析失败或版本过期时返回默认空清单（触发全量刷新）。
+  pub fn load(dir: &Path) -> Self {
+    Self::load_with_status(dir).0
   }
 
   /// 原子写入：先写 `.tmp`，再 `rename` 替换正式文件。
@@ -95,6 +107,30 @@ impl IndexManifest {
   }
 }
 
+/// 计算单篇索引文档的确定性内容指纹（长度前缀 SHA-256 截断 128-bit 小写 hex）。
+///
+/// 覆盖写入 Tantivy 的全部字段，避免字段边界拼接碰撞；供动态来源跳过未变文档。
+pub fn document_content_hash(doc: &IndexedDocument) -> String {
+  let mut hasher = Sha256::new();
+  for field in [
+    doc.kind.as_str(),
+    doc.ref_id.as_str(),
+    doc.title.as_str(),
+    doc.body.as_str(),
+    doc.url.as_str(),
+    doc.created_at.as_str(),
+  ] {
+    hasher.update((field.len() as u64).to_le_bytes());
+    hasher.update(field.as_bytes());
+  }
+  let digest = hasher.finalize();
+  let mut hex = String::with_capacity(32);
+  for byte in &digest[..16] {
+    let _ = write!(&mut hex, "{byte:02x}");
+  }
+  hex
+}
+
 /// 增量 reindex 的差分结果：要 upsert 的文档 + 要 delete 的 uid + 下一版 manifest。
 #[derive(Debug, Default, Clone)]
 pub struct ReindexDiff {
@@ -106,7 +142,7 @@ pub struct ReindexDiff {
 /// 计算增量差分（纯函数，便于单测）。
 ///
 /// `current_files` 来自磁盘扫描（带 mtime），`current_dyn` 来自动态来源
-/// （DB / 多文件聚合，无 mtime）。
+/// （DB / 多文件聚合，无单文件 mtime，按 [`document_content_hash`] 差分跳过未变文档）。
 pub fn diff_for_reindex(
   prev: &IndexManifest,
   current_files: Vec<VersionedDoc>,
@@ -137,15 +173,24 @@ pub fn diff_for_reindex(
     }
   }
 
-  // 动态来源：全量 upsert，并按上次 uid 集合检测删除。
-  let mut next_dyn = BTreeSet::new();
+  // 动态来源：先按 uid 去重（同 uid 最后一条胜出，与 Tantivy 写入语义一致），
+  // 再按内容指纹差分：仅新增或内容变化时 upsert，消失的 uid 记入 deletes。
+  let mut dedup_dyn: BTreeMap<String, (String, IndexedDocument)> = BTreeMap::new();
   for d in current_dyn {
     let uid = format!("{}:{}", d.kind, d.ref_id);
-    next_dyn.insert(uid);
-    upserts.push(d);
+    let hash = document_content_hash(&d);
+    dedup_dyn.insert(uid, (hash, d));
   }
-  for prev_uid in prev.dyn_uids.iter() {
-    if !next_dyn.contains(prev_uid) {
+  let mut next_dyn = BTreeMap::new();
+  for (uid, (hash, d)) in dedup_dyn {
+    let changed = prev.dyn_hashes.get(&uid).map(String::as_str) != Some(hash.as_str());
+    if changed {
+      upserts.push(d);
+    }
+    next_dyn.insert(uid, hash);
+  }
+  for prev_uid in prev.dyn_hashes.keys() {
+    if !next_dyn.contains_key(prev_uid) {
       deletes.push(prev_uid.clone());
     }
   }
@@ -156,7 +201,7 @@ pub fn diff_for_reindex(
     next: IndexManifest {
       version: IndexManifest::CURRENT_VERSION,
       files: next_files,
-      dyn_uids: next_dyn,
+      dyn_hashes: next_dyn,
     },
   }
 }
@@ -769,11 +814,14 @@ mod tests {
     }
   }
 
-  fn manifest(files: &[(&str, u64)], dyn_uids: &[&str]) -> IndexManifest {
+  fn manifest(files: &[(&str, u64)], dyn_docs: &[IndexedDocument]) -> IndexManifest {
     IndexManifest {
       version: IndexManifest::CURRENT_VERSION,
       files: files.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
-      dyn_uids: dyn_uids.iter().map(|s| s.to_string()).collect(),
+      dyn_hashes: dyn_docs
+        .iter()
+        .map(|d| (format!("{}:{}", d.kind, d.ref_id), document_content_hash(d)))
+        .collect(),
     }
   }
 
@@ -783,11 +831,13 @@ mod tests {
     let mut files = BTreeMap::new();
     files.insert("blog:a".to_string(), 100u64);
     files.insert("doc:b/c".to_string(), 200u64);
-    let mut dyn_uids = BTreeSet::new();
-    dyn_uids.insert("case:demo".to_string());
-    let m = IndexManifest { version: IndexManifest::CURRENT_VERSION, files, dyn_uids };
+    let mut dyn_hashes = BTreeMap::new();
+    let sample = doc("case", "demo");
+    dyn_hashes.insert("case:demo".to_string(), document_content_hash(&sample));
+    let m = IndexManifest { version: IndexManifest::CURRENT_VERSION, files, dyn_hashes };
     m.save(tmp.path()).expect("save");
-    let loaded = IndexManifest::load(tmp.path());
+    let (loaded, was_current) = IndexManifest::load_with_status(tmp.path());
+    assert!(was_current);
     assert_eq!(loaded, m);
   }
 
@@ -796,17 +846,19 @@ mod tests {
     let tmp = tempfile::tempdir().expect("tempdir");
     std::fs::write(
       tmp.path().join(IndexManifest::FILE_NAME),
-      r#"{"version":1,"files":{"doc:axum/10-pitfalls":123},"dyn_uids":[]}"#,
+      r#"{"version":3,"files":{"doc:axum/10-pitfalls":123},"dyn_uids":["case:demo"]}"#,
     )
     .unwrap();
-    let loaded = IndexManifest::load(tmp.path());
+    let (loaded, was_current) = IndexManifest::load_with_status(tmp.path());
+    assert!(!was_current, "v3 manifest must trigger one-time migration to v4");
     assert_eq!(loaded, IndexManifest::default());
   }
 
   #[test]
   fn manifest_load_missing_returns_default() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let loaded = IndexManifest::load(tmp.path());
+    let (loaded, was_current) = IndexManifest::load_with_status(tmp.path());
+    assert!(!was_current);
     assert_eq!(loaded, IndexManifest::default());
   }
 
@@ -814,8 +866,33 @@ mod tests {
   fn manifest_load_corrupt_returns_default() {
     let tmp = tempfile::tempdir().expect("tempdir");
     std::fs::write(tmp.path().join(IndexManifest::FILE_NAME), "not json {").unwrap();
-    let loaded = IndexManifest::load(tmp.path());
+    let (loaded, was_current) = IndexManifest::load_with_status(tmp.path());
+    assert!(!was_current);
     assert_eq!(loaded, IndexManifest::default());
+  }
+
+  #[test]
+  fn document_content_hash_is_deterministic_and_length_prefixed() {
+    let a = IndexedDocument {
+      kind: "paper".to_string(),
+      ref_id: "1".to_string(),
+      title: "ab".to_string(),
+      body: "c".to_string(),
+      url: "/papers/1".to_string(),
+      created_at: "2026-12-30".to_string(),
+    };
+    let b = IndexedDocument {
+      kind: "paper".to_string(),
+      ref_id: "1".to_string(),
+      title: "a".to_string(),
+      body: "bc".to_string(),
+      url: "/papers/1".to_string(),
+      created_at: "2026-12-30".to_string(),
+    };
+    let h_a = document_content_hash(&a);
+    assert_eq!(h_a.len(), 32);
+    assert_eq!(h_a, document_content_hash(&a));
+    assert_ne!(h_a, document_content_hash(&b), "length-prefixed fields must not collide");
   }
 
   #[test]
@@ -859,38 +936,57 @@ mod tests {
   }
 
   #[test]
-  fn diff_dyn_treats_all_current_as_upserts() {
-    // 动态来源：即便上次已见过同一 uid，也照样 upsert（无可靠 version key）。
-    let prev = manifest(&[], &["case:demo"]);
-    let current_dyn = vec![doc("case", "demo")];
-    let d = diff_for_reindex(&prev, vec![], current_dyn);
+  fn diff_dyn_skips_unchanged_documents_on_repeat_tick() {
+    let initial = vec![doc("case", "demo"), doc("paper", "2612.00001")];
+    let first = diff_for_reindex(&IndexManifest::default(), vec![], initial.clone());
+    assert_eq!(first.upserts.len(), 2);
+    assert!(first.deletes.is_empty());
+
+    // 重复定时增量刷新且内容未变：必须零 upsert、零 delete，避免周期性写段与内存膨胀。
+    let second = diff_for_reindex(&first.next, vec![], initial);
+    assert!(second.upserts.is_empty(), "unchanged dynamic docs must be skipped");
+    assert!(second.deletes.is_empty());
+    assert_eq!(second.next, first.next);
+  }
+
+  #[test]
+  fn diff_dyn_upserts_only_modified_document() {
+    let a = doc("case", "a");
+    let b = doc("paper", "2612.00001");
+    let prev = manifest(&[], &[a.clone(), b.clone()]);
+
+    let mut b_edited = b;
+    b_edited.body = "updated digest summary".to_string();
+    let d = diff_for_reindex(&prev, vec![], vec![a, b_edited]);
     assert_eq!(d.upserts.len(), 1);
-    assert_eq!(d.upserts[0].ref_id, "demo");
+    assert_eq!(d.upserts[0].ref_id, "2612.00001");
     assert!(d.deletes.is_empty());
-    assert!(d.next.dyn_uids.contains("case:demo"));
   }
 
   #[test]
   fn diff_dyn_detects_removed_dyn_uid() {
-    let prev = manifest(&[], &["case:a", "case:b"]);
-    let current_dyn = vec![doc("case", "a")];
-    let d = diff_for_reindex(&prev, vec![], current_dyn);
-    assert_eq!(d.upserts.len(), 1); // a re-upserted
+    let a = doc("case", "a");
+    let b = doc("case", "b");
+    let prev = manifest(&[], &[a.clone(), b]);
+    let d = diff_for_reindex(&prev, vec![], vec![a]);
+    assert!(d.upserts.is_empty(), "unchanged case:a must not be re-upserted");
     assert_eq!(d.deletes, vec!["case:b".to_string()]);
   }
 
   #[test]
   fn diff_mixes_file_and_dyn_sources() {
-    let prev = manifest(&[("blog:keep", 50), ("blog:remove", 50)], &["case:gone"]);
+    let unchanged_dyn = doc("case", "stable");
+    let gone_dyn = doc("case", "gone");
+    let prev =
+      manifest(&[("blog:keep", 50), ("blog:remove", 50)], &[unchanged_dyn.clone(), gone_dyn]);
     let current_files = vec![versioned("blog", "keep", 50), versioned("blog", "new", 99)];
-    let current_dyn = vec![doc("case", "kept")];
+    let current_dyn = vec![unchanged_dyn, doc("case", "added")];
     let d = diff_for_reindex(&prev, current_files, current_dyn);
 
-    // upserts：新文件 + 动态来源（每次都 upsert）
-    let upsert_ids: Vec<&str> = d.upserts.iter().map(|u| u.ref_id.as_str()).collect();
-    assert!(upsert_ids.contains(&"new"));
-    assert!(upsert_ids.contains(&"kept"));
-    assert!(!upsert_ids.contains(&"keep")); // unchanged → skip
+    // upserts：仅新增文件 + 新增动态文档；未变更文件与动态文档一律跳过
+    let mut upsert_ids: Vec<&str> = d.upserts.iter().map(|u| u.ref_id.as_str()).collect();
+    upsert_ids.sort();
+    assert_eq!(upsert_ids, vec!["added", "new"]);
 
     // deletes：消失的文件 + 消失的动态 uid
     let mut deletes_sorted = d.deletes.clone();

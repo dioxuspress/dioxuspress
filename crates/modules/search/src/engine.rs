@@ -37,6 +37,10 @@ pub const DEFAULT_INDEX_DIR: &str = "data/search-index";
 /// 查询文本的字符上限，超出部分截掉。搜索框里的正常输入远短于此。
 pub const MAX_QUERY_CHARS: usize = 256;
 
+/// Tantivy 单索引线程内存预算下限（15 MB）：配合单索引线程 + 单合并线程，
+/// 避免每次短期写入派生 7–8 个短命线程在 Linux glibc 中钉死多个 64 MiB arena。
+const WRITER_MEMORY_BUDGET_BYTES: usize = 15_000_000;
+
 /// 命中结果（与 server 层对齐）。
 #[derive(Debug, Clone)]
 pub struct EngineHit {
@@ -202,16 +206,31 @@ impl SearchEngine {
 
   /// 增量删除一组文档（按 `doc_uid`）。不存在的 uid 静默忽略。
   pub fn delete_documents(&self, uids: &[String]) -> Result<usize, String> {
-    if uids.is_empty() {
-      return Ok(0);
+    self.apply_batch(&[], uids).map(|(_, deletes)| deletes)
+  }
+
+  /// 在单个 `IndexWriter` 与单次提交内合并执行删除与 upsert。
+  /// 空批直接短路返回 `(0, 0)`，不创建 writer、不派生索引/合并线程、不触碰磁盘。
+  pub fn apply_batch(
+    &self,
+    upserts: &[IndexedDocument],
+    deletes: &[String],
+  ) -> Result<(usize, usize), String> {
+    if upserts.is_empty() && deletes.is_empty() {
+      return Ok((0, 0));
     }
-    let writer = self.new_writer()?;
-    for uid in uids {
+    let mut writer = self.new_writer()?;
+    for uid in deletes {
       let term = Term::from_field_text(self.fields.doc_uid, uid);
       writer.delete_term(term);
     }
+    for d in upserts {
+      let term = Term::from_field_text(self.fields.doc_uid, &doc_uid(&d.kind, &d.ref_id));
+      writer.delete_term(term);
+      self.add_one(&mut writer, d)?;
+    }
     self.commit_and_reload(writer)?;
-    Ok(uids.len())
+    Ok((upserts.len(), deletes.len()))
   }
 
   /// 提交并刷新 reader。writer 每次用完即弃，所以要等 commit 触发的后台合并做完再 drop，
@@ -223,7 +242,15 @@ impl SearchEngine {
   }
 
   fn new_writer(&self) -> Result<IndexWriter, String> {
-    self.index.writer(50_000_000).map_err(|e| format!("search: writer init failed: {}", e))
+    let options = tantivy::indexer::IndexWriterOptions::builder()
+      .num_worker_threads(1)
+      .num_merge_threads(1)
+      .memory_budget_per_thread(WRITER_MEMORY_BUDGET_BYTES)
+      .build();
+    self
+      .index
+      .writer_with_options(options)
+      .map_err(|e| format!("search: writer init failed: {}", e))
   }
 
   fn add_one(&self, writer: &mut IndexWriter, d: &IndexedDocument) -> Result<(), String> {
@@ -516,8 +543,8 @@ pub struct IncrementalReport {
 
 /// 增量重建：基于上一版 [`IndexManifest`] 与当前磁盘 / DB 状态做差分。
 ///
-/// 文件来源按 mtime 跳过未变文档；动态来源（cases / topics）全量 upsert，
-/// 但通过 manifest 检测删除。比 [`rebuild`] 显著更快，适合频繁调用。
+/// 文件来源按 mtime 跳过未变文档；动态来源（cases / courses / topics / 宿主 DB 来源）
+/// 按内容哈希差分跳过未变文档，无变更时完全跳过 `IndexWriter` 创建与磁盘写入。
 /// E5.3：通过异步 `WRITE_LOCK` 串行化写入端并将同步磁盘扫描 / Tantivy 段合并卸载到
 /// `spawn_blocking`，确保热刷新期间高并发读取请求零阻塞、零 `LockBusy`。
 pub async fn reindex_incremental() -> Result<IncrementalReport, String> {
@@ -532,17 +559,16 @@ pub async fn reindex_incremental() -> Result<IncrementalReport, String> {
   let engine_for_block = engine.clone();
   let (upserts, deletes) =
     tokio::task::spawn_blocking(move || -> Result<(usize, usize), String> {
-      let prev = IndexManifest::load(&engine_for_block.dir);
+      let (prev, was_current_on_disk) = IndexManifest::load_with_status(&engine_for_block.dir);
       let file_docs = collect_file_documents();
       let file_docs = filter_versioned_by_enabled(file_docs, &enabled);
       let dyn_docs = crate::indexer::filter_documents_by_enabled(dyn_docs, &enabled);
 
       let diff = diff_for_reindex(&prev, file_docs, dyn_docs);
-      let upserts = diff.upserts.len();
-      let deletes = diff.deletes.len();
-      engine_for_block.upsert_documents(&diff.upserts)?;
-      engine_for_block.delete_documents(&diff.deletes)?;
-      diff.next.save(&engine_for_block.dir)?;
+      let (upserts, deletes) = engine_for_block.apply_batch(&diff.upserts, &diff.deletes)?;
+      if upserts > 0 || deletes > 0 || !was_current_on_disk || diff.next != prev {
+        diff.next.save(&engine_for_block.dir)?;
+      }
       Ok((upserts, deletes))
     })
     .await
@@ -1100,5 +1126,79 @@ mod tests {
     let hits = eng.query("Only", None, 10).expect("query");
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].ref_id, "only");
+  }
+
+  #[test]
+  fn apply_batch_empty_creates_no_new_segments_and_combined_batch_updates_in_one_commit() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let eng = open_engine(tmp.path());
+    eng
+      .upsert_documents(&[
+        doc_with("paper", "2612.00001", "Alpha", "original alpha body"),
+        doc_with("paper", "2612.00002", "Beta", "beta body to remove"),
+      ])
+      .expect("seed");
+    let segs_before = eng.index.searchable_segment_ids().expect("segments");
+
+    let (u, d) = eng.apply_batch(&[], &[]).expect("empty batch");
+    assert_eq!((u, d), (0, 0));
+    assert_eq!(
+      eng.index.searchable_segment_ids().expect("segments after empty"),
+      segs_before,
+      "empty batch must not open a writer or churn segments"
+    );
+
+    // 单批同时更新 1 篇 + 新增 1 篇 + 删除 1 篇
+    let (u, d) = eng
+      .apply_batch(
+        &[
+          doc_with("paper", "2612.00001", "Alpha", "rewritten alpha digest"),
+          doc_with("paper", "2612.00003", "Gamma", "brand new gamma paper"),
+        ],
+        &[doc_uid("paper", "2612.00002")],
+      )
+      .expect("combined batch");
+    assert_eq!((u, d), (2, 1));
+    assert_eq!(eng.reader.searcher().num_docs(), 2);
+    assert!(eng.query("original", None, 10).expect("old alpha").is_empty());
+    assert!(eng.query("beta", None, 10).expect("deleted beta").is_empty());
+    assert_eq!(eng.query("rewritten", None, 10).expect("new alpha").len(), 1);
+    assert_eq!(eng.query("gamma", None, 10).expect("new gamma").len(), 1);
+  }
+
+  #[test]
+  fn incremental_dyn_diff_repeat_tick_is_zero_write_and_tracks_edits() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let eng = open_engine(tmp.path());
+    let dyn_v1 = vec![
+      doc_with("paper", "2612.10001", "Paper One", "first digest body"),
+      doc_with("case", "tessera", "Tessera", "block diffusion rust engine"),
+    ];
+
+    // 第 1 次增量同步：全量写入并落盘 v4 manifest
+    let (prev1, on_disk1) = IndexManifest::load_with_status(tmp.path());
+    assert!(!on_disk1);
+    let diff1 = diff_for_reindex(&prev1, vec![], dyn_v1.clone());
+    let (u1, d1) = eng.apply_batch(&diff1.upserts, &diff1.deletes).expect("first apply");
+    diff1.next.save(tmp.path()).expect("save manifest");
+    assert_eq!((u1, d1), (2, 0));
+    let segs_after_first = eng.index.searchable_segment_ids().expect("segs1");
+
+    // 第 2 次定时刷新（内容完全未变）：0 upsert、0 delete、零段增长
+    let (prev2, on_disk2) = IndexManifest::load_with_status(tmp.path());
+    assert!(on_disk2);
+    let diff2 = diff_for_reindex(&prev2, vec![], dyn_v1.clone());
+    let (u2, d2) = eng.apply_batch(&diff2.upserts, &diff2.deletes).expect("second apply");
+    assert_eq!((u2, d2), (0, 0));
+    assert_eq!(eng.index.searchable_segment_ids().expect("segs2"), segs_after_first);
+
+    // 第 3 次刷新：仅修改 1 篇动态文档，应精准只 upsert 1 篇且可检索新内容
+    let mut dyn_v2 = dyn_v1;
+    dyn_v2[0].body = "updated second revision body".to_string();
+    let diff3 = diff_for_reindex(&prev2, vec![], dyn_v2);
+    let (u3, d3) = eng.apply_batch(&diff3.upserts, &diff3.deletes).expect("third apply");
+    assert_eq!((u3, d3), (1, 0));
+    assert!(eng.query("first", None, 10).expect("old token").is_empty());
+    assert_eq!(eng.query("revision", None, 10).expect("new token").len(), 1);
   }
 }
