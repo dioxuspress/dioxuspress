@@ -1,9 +1,12 @@
 //! E5.3：挂载内容目录（`CONTENT_DIR`）零停机增量热刷新。
 //!
 //! 消除纯内容发布时 `docker restart dioxuspress-app` 带来的连接闪断与冷启动重扫：
-//! 1. **即时信号触发（Unix `SIGHUP`）**：执行 `docker kill --signal=HUP dioxuspress-app`
-//!    或 `kill -HUP <pid>` 时，进程不断开任何现有 TCP 连接，毫秒级原子刷新 `SiteConfig`、
-//!    `ModuleEngine`、全部 `DirListingCache`、`ETag` 内容纪元，并在后台线程池增量更新 Tantivy 检索索引。
+//! 1. **即时信号触发（Unix `SIGHUP`）**：通过容器内定向发信号（例如
+//!    `docker exec dioxuspress-app sh -c 'for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = "server" ] && kill -HUP "${p#/proc/}"; done'`）
+//!    或宿主机 `kill -HUP <pid>` 触发（避免使用 `docker kill --signal=HUP`，该 API 会
+//!    静默取消 Docker 的 `restart: unless-stopped` 守护），进程不断开任何现有 TCP 连接，
+//!    毫秒级原子刷新 `SiteConfig`、`ModuleEngine`、全部 `DirListingCache`、`ETag` 内容纪元，
+//!    并在后台线程池增量更新 Tantivy 检索索引。
 //! 2. **节流目录指纹兜底（`CONTENT_DIR`）**：当挂载外部内容目录时，默认每 5 秒（可通过
 //!    `CONTENT_WATCH_INTERVAL_SECS` 调整，`0` 关闭）轻量检查 `.git/HEAD`、`site.json` 与顶级子目录
 //!    mtime；即便手工 `git pull` / `rsync` 未发信号，也能在数秒内自动热同步。

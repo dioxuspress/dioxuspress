@@ -35,9 +35,9 @@ DioxusPress 通过 Cargo feature 将业务能力拆分为四个渐进层级（�
 当内容仓库有新文章合并时，无需重编 Docker 镜像，也无需 `docker restart` 断开活跃连接：
 
 ```bash
-# 同步内容仓库后发送 SIGHUP，进程毫秒级原子刷新全部内存缓存与 ETag 纪元
+# 同步内容仓库后在容器内向 server 发送 SIGHUP，毫秒级原子刷新全部内存缓存与 ETag 纪元（不取消 restart 策略）
 git -C /data/content pull --ff-only
-docker kill --signal=HUP dioxuspress-app
+docker exec dioxuspress-app sh -c 'for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = "server" ] && kill -HUP "${p#/proc/}"; done'
 ```
 
 底层 `hot_reload` 模块会原子失效 `SiteConfig`、`ModuleEngine`、各目录 `DirListingCache` 并推进全局 `ETag` 纪元，同时在后台异步执行 Tantivy 增量索引同步。

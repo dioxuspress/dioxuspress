@@ -45,7 +45,7 @@ Measured on Apple Silicon loopback (`RUST_LOG=warn`, `--release`, `./scripts/ben
 
 ## 3. Zero-Downtime `CONTENT_DIR` Hot Reload (`SIGHUP`)
 
-When external content is mounted at `CONTENT_DIR`, running `docker kill --signal=HUP dioxuspress-app` refreshes content in-place without restarting the container or dropping active TCP connections. Verified under 8-worker continuous load (`1,782` concurrent requests):
+When external content is mounted at `CONTENT_DIR`, signalling `server` with `SIGHUP` inside the container (`docker exec dioxuspress-app sh -c 'for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = "server" ] && kill -HUP "${p#/proc/}"; done'`) refreshes content in-place without restarting the container, dropping active TCP connections, or cancelling Docker's restart policy. Verified under 8-worker continuous load (`1,782` concurrent requests):
 - **Error rate during reload**: **`0` non-200 responses**;
 - **SSR prose propagation**: **`3.96 ms`**;
 - **Background incremental Tantivy reindex**: **`272 ms`** (offloaded via `spawn_blocking` behind an async writer mutex while search readers remain 100% lock-free).

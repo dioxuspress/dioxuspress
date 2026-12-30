@@ -45,7 +45,7 @@ DioxusPress 遵循「**先测量、后优化、门禁可复现**」的工程准�
 
 ## 3. 零停机增量内容热刷新（`SIGHUP`）
 
-挂载外部 `CONTENT_DIR` 时，发送 `docker kill --signal=HUP dioxuspress-app` 即可在不重启容器、不断开任何活跃 TCP 连接的前提下完成热更新。8 线程持续并发请求压测（共 `1,782` 次请求）实测表现：
+挂载外部 `CONTENT_DIR` 时，在容器内向 `server` 进程发送 `SIGHUP`（`docker exec dioxuspress-app sh -c 'for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = "server" ] && kill -HUP "${p#/proc/}"; done'`）即可在不重启容器、不断开任何活跃 TCP 连接且保留 Docker 自动拉起策略的前提下完成热更新。8 线程持续并发请求压测（共 `1,782` 次请求）实测表现：
 - **并发错误率**：**`0` 个非 200 响应**（零闪断）；
 - **SSR 页面新内容生效耗时**：**`3.96 ms`**；
 - **Tantivy 搜索索引后台增量同步耗时**：**`272 ms`**（基于 `spawn_blocking` 与异步写锁串行化，读取端全程无锁）。

@@ -36,7 +36,7 @@ Publishing new articles or documentation never requires rebuilding Docker images
 
 ```bash
 git -C /data/content pull --ff-only
-docker kill --signal=HUP dioxuspress-app
+docker exec dioxuspress-app sh -c 'for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = "server" ] && kill -HUP "${p#/proc/}"; done'
 ```
 
 On `SIGHUP` (or throttled `CONTENT_DIR` change detection), the server atomically invalidates `SiteConfig`, `ModuleEngine`, every `DirListingCache`, bumps the weak `ETag` epoch, and triggers an incremental Tantivy index sync in the background with zero dropped connections.

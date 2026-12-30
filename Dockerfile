@@ -195,10 +195,12 @@ RUN mkdir -p /app/assets/uploads /app/data/search-index \
 
 USER app
 
-# Dioxus fullstack 默认监听 0.0.0.0:8080
+# Dioxus fullstack 默认监听 0.0.0.0:8080；限制 glibc malloc arena 数量，避免多线程
+# 短命索引/阻塞任务在 Debian 容器中滞留数十个 64 MiB 非主堆区导致 RSS 持续攀升。
 ENV PORT=8080 \
     IP=0.0.0.0 \
-    RUST_LOG=info
+    RUST_LOG=info \
+    MALLOC_ARENA_MAX=2
 
 EXPOSE 8080
 
