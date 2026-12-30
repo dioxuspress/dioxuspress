@@ -375,14 +375,14 @@ fn probe_source_stamp(path: &str) -> u128 {
     }
   } else if path == "/podcast" || path.starts_with("/podcast/") {
     podcasts_tree_stamp(&podcasts_root)
-  } else if path == "/about" {
-    let pages_dir = crate::server::active_about_pages_dir();
+  } else if let Some(slug) = crate::server::static_page_slug_for_path(path) {
+    let pages_dir = crate::server::active_static_pages_dir(slug);
     let dir_stamp = mtime_nanos(&pages_dir);
     let leaf_stamp = max_mtime_in([
-      pages_dir.join("about.md"),
-      pages_dir.join("about.mdx"),
-      pages_dir.join("about.en.md"),
-      pages_dir.join("about.en.mdx"),
+      pages_dir.join(format!("{slug}.md")),
+      pages_dir.join(format!("{slug}.mdx")),
+      pages_dir.join(format!("{slug}.en.md")),
+      pages_dir.join(format!("{slug}.en.mdx")),
     ]);
     dir_stamp.wrapping_mul(1_000_003) ^ leaf_stamp
   } else {
@@ -744,6 +744,10 @@ mod tests {
     assert_eq!(classify_path("/podcast"), RouteClass::AnonymousReadOnly);
     assert_eq!(classify_path("/podcast/ai-deep-dive"), RouteClass::AnonymousReadOnly);
     assert_eq!(classify_path("/podcast/feed.xml"), RouteClass::AnonymousReadOnly);
+    assert_eq!(classify_path("/about"), RouteClass::AnonymousReadOnly);
+    assert_eq!(classify_path("/terms"), RouteClass::AnonymousReadOnly);
+    assert_eq!(classify_path("/privacy"), RouteClass::AnonymousReadOnly);
+    assert_eq!(classify_path("/pricing"), RouteClass::AnonymousReadOnly);
     assert_eq!(classify_path("/sitemap.xml"), RouteClass::AnonymousReadOnly);
     assert_eq!(classify_path("/feed.xml"), RouteClass::AnonymousReadOnly);
 

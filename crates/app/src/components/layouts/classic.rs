@@ -336,15 +336,55 @@ pub fn ClassicShell(
                           }
                       }
                   }
-                  div { class: "py-5 border-t border-slate-100 dark:border-slate-900 text-xs text-slate-400 flex flex-wrap items-center justify-between gap-2",
-                      span { "© {app_core::settings::SiteConfig::active().footer_copyright()}" }
-                      if let Some((icp, icp_url)) = app_core::settings::SiteConfig::active().footer_icp() {
-                          a {
-                              href: "{icp_url}",
-                              target: "_blank",
-                              rel: "noopener noreferrer",
-                              class: "hover:text-slate-600 dark:hover:text-slate-300 transition-colors",
-                              "{icp}"
+                  {
+                      let footer_cfg = app_core::settings::SiteConfig::active();
+                      let legal_links = footer_cfg.footer.valid_legal_links();
+                      let support_email = footer_cfg.footer_support_email();
+                      let icp = footer_cfg.footer_icp();
+                      rsx! {
+                          div { class: "py-5 border-t border-slate-100 dark:border-slate-900 text-xs text-slate-400 flex flex-wrap items-center justify-between gap-4",
+                              span { "© {footer_cfg.footer_copyright()}" }
+                              if !legal_links.is_empty() || support_email.is_some() || icp.is_some() {
+                                  div { class: "flex flex-wrap items-center gap-4",
+                                      for (idx, lnk) in legal_links.iter().enumerate() {
+                                          if let Some(href) = lnk.safe_href() {
+                                              if href.starts_with('/') && href != "/feed.xml" && href != "/sitemap.xml" {
+                                                  Link {
+                                                      key: "legal-{idx}",
+                                                      to: href.to_string(),
+                                                      class: "hover:text-slate-600 dark:hover:text-slate-300 transition-colors",
+                                                      "{lnk.label_for(lang())}"
+                                                  }
+                                              } else {
+                                                  a {
+                                                      key: "legal-{idx}",
+                                                      href: "{href}",
+                                                      target: if href.starts_with("http") { "_blank" },
+                                                      rel: if href.starts_with("http") { "noopener noreferrer" },
+                                                      class: "hover:text-slate-600 dark:hover:text-slate-300 transition-colors",
+                                                      "{lnk.label_for(lang())}"
+                                                  }
+                                              }
+                                          }
+                                      }
+                                      if let Some(email) = support_email {
+                                          a {
+                                              href: "mailto:{email}",
+                                              class: "hover:text-slate-600 dark:hover:text-slate-300 transition-colors",
+                                              "{email}"
+                                          }
+                                      }
+                                      if let Some((icp_text, icp_url)) = icp {
+                                          a {
+                                              href: "{icp_url}",
+                                              target: "_blank",
+                                              rel: "noopener noreferrer",
+                                              class: "hover:text-slate-600 dark:hover:text-slate-300 transition-colors",
+                                              "{icp_text}"
+                                          }
+                                      }
+                                  }
+                              }
                           }
                       }
                   }

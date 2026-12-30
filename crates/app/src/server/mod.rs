@@ -775,35 +775,66 @@ pub async fn is_module_enabled(id: String) -> Result<bool, ServerFnError> {
   }
 }
 
-// ========== About ==========
+// ========== Static Markdown Pages (About / Terms / Privacy / Pricing) ==========
 
-/// About 页服务端返回载荷（含双语伴生标记，用于输出 `hreflang` 与按语言区分的 `canonical`）。
+/// Allowed static Markdown page slugs under `pages/<slug>[.en].{mdx,md}`.
+pub const STATIC_PAGE_SLUGS: &[&str] = &["about", "terms", "privacy", "pricing"];
+
+/// Strict slug whitelist check that rejects arbitrary paths and traversal sequences.
+pub fn is_valid_static_page_slug(slug: &str) -> bool {
+  STATIC_PAGE_SLUGS.contains(&slug)
+}
+
+/// Map a request path to a whitelisted static page slug.
+pub fn static_page_slug_for_path(path: &str) -> Option<&'static str> {
+  match path {
+    "/about" => Some("about"),
+    "/terms" => Some("terms"),
+    "/privacy" => Some("privacy"),
+    "/pricing" => Some("pricing"),
+    _ => None,
+  }
+}
+
+/// Static Markdown page payload returned by server functions (includes bilingual flag for `hreflang`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct AboutPageResponse {
+pub struct StaticPageResponse {
   pub content: String,
   #[serde(default)]
   pub has_bilingual: bool,
 }
 
-#[cfg(feature = "server")]
-const ABOUT_ZH_CANDIDATES: &[&str] = &["about.mdx", "about.md"];
-#[cfg(feature = "server")]
-const ABOUT_EN_CANDIDATES: &[&str] = &["about.en.mdx", "about.en.md"];
+/// Backward-compatible alias for `/about` callers.
+pub type AboutPageResponse = StaticPageResponse;
 
 #[cfg(feature = "server")]
-fn find_first_file(dir: &std::path::Path, names: &[&str]) -> Option<std::path::PathBuf> {
+fn find_first_owned_file(dir: &std::path::Path, names: &[String]) -> Option<std::path::PathBuf> {
   names.iter().map(|n| dir.join(n)).find(|p| p.is_file())
 }
 
-/// 选取生效的 `pages/` 目录：若挂载目录（`$CONTENT_DIR/pages`）已自定义任何 `about*.{md,mdx}`，
-/// 则严格限定在该挂载目录内回退（防止挂载单语 `about.md` 的站点在英文模式下误回退到内置 DioxusPress 英文介绍）。
 #[cfg(feature = "server")]
-pub(crate) fn select_about_pages_dir(
+fn static_page_candidates(slug: &str) -> ([String; 2], [String; 2]) {
+  (
+    [format!("{slug}.mdx"), format!("{slug}.md")],
+    [format!("{slug}.en.mdx"), format!("{slug}.en.md")],
+  )
+}
+
+/// Select the effective `pages/` directory for `slug`: if `$CONTENT_DIR/pages` defines any
+/// `<slug>[.en].{md,mdx}` file, stay strictly within `$CONTENT_DIR/pages` so single-language
+/// overrides never fall back to embedded default files for another language.
+#[cfg(feature = "server")]
+pub(crate) fn select_static_pages_dir(
+  slug: &str,
   content_pages: &std::path::Path,
   asset_pages: &std::path::Path,
 ) -> std::path::PathBuf {
-  if find_first_file(content_pages, ABOUT_ZH_CANDIDATES).is_some()
-    || find_first_file(content_pages, ABOUT_EN_CANDIDATES).is_some()
+  if !is_valid_static_page_slug(slug) {
+    return asset_pages.to_path_buf();
+  }
+  let (zh, en) = static_page_candidates(slug);
+  if find_first_owned_file(content_pages, &zh).is_some()
+    || find_first_owned_file(content_pages, &en).is_some()
   {
     content_pages.to_path_buf()
   } else {
@@ -812,18 +843,23 @@ pub(crate) fn select_about_pages_dir(
 }
 
 #[cfg(feature = "server")]
-pub(crate) fn active_about_pages_dir() -> std::path::PathBuf {
-  select_about_pages_dir(&content_dir("pages"), &get_asset_root().join("pages"))
+pub(crate) fn active_static_pages_dir(slug: &str) -> std::path::PathBuf {
+  select_static_pages_dir(slug, &content_dir("pages"), &get_asset_root().join("pages"))
 }
 
-/// 在给定 `pages/` 目录中按目标语言解析 `about` 源文件及是否具备双语伴生文件。
+/// Resolve the target file and bilingual flag for a whitelisted static page slug in `pages_dir`.
 #[cfg(feature = "server")]
-pub(crate) fn resolve_about_file_in_dir(
+pub(crate) fn resolve_static_page_file_in_dir(
   pages_dir: &std::path::Path,
+  slug: &str,
   lang: app_core::i18n::Language,
 ) -> Option<(std::path::PathBuf, bool)> {
-  let zh = find_first_file(pages_dir, ABOUT_ZH_CANDIDATES);
-  let en = find_first_file(pages_dir, ABOUT_EN_CANDIDATES);
+  if !is_valid_static_page_slug(slug) {
+    return None;
+  }
+  let (zh_names, en_names) = static_page_candidates(slug);
+  let zh = find_first_owned_file(pages_dir, &zh_names);
+  let en = find_first_owned_file(pages_dir, &en_names);
   let has_bilingual = zh.is_some() && en.is_some();
   let chosen = match lang {
     app_core::i18n::Language::En => en.or(zh),
@@ -832,38 +868,88 @@ pub(crate) fn resolve_about_file_in_dir(
   Some((chosen, has_bilingual))
 }
 
-/// 当前站点的 `/about` 是否同时拥有中英双语源文件（供 `sitemap.xml` 收录 `/about?lang=en` 使用）。
+/// Return whether a whitelisted static page exists on disk in the active `pages/` directory.
 #[cfg(feature = "server")]
-pub fn about_page_is_bilingual() -> bool {
-  let dir = active_about_pages_dir();
-  find_first_file(&dir, ABOUT_ZH_CANDIDATES).is_some()
-    && find_first_file(&dir, ABOUT_EN_CANDIDATES).is_some()
+pub fn static_page_exists(slug: &str) -> bool {
+  if !is_valid_static_page_slug(slug) {
+    return false;
+  }
+  let dir = active_static_pages_dir(slug);
+  let (zh, en) = static_page_candidates(slug);
+  find_first_owned_file(&dir, &zh).is_some() || find_first_owned_file(&dir, &en).is_some()
 }
 
-/// About 页正文（优先读 `$CONTENT_DIR/pages/about[.en].{mdx,md}`，未提供时回退 `assets/pages/`）。
+/// Return whether a whitelisted static page has both default and English companion files.
+#[cfg(feature = "server")]
+pub fn static_page_is_bilingual(slug: &str) -> bool {
+  if !is_valid_static_page_slug(slug) {
+    return false;
+  }
+  let dir = active_static_pages_dir(slug);
+  let (zh, en) = static_page_candidates(slug);
+  find_first_owned_file(&dir, &zh).is_some() && find_first_owned_file(&dir, &en).is_some()
+}
+
+/// Return whether `/about` has both Chinese and English companion files (used by `sitemap.xml`).
+#[cfg(feature = "server")]
+pub fn about_page_is_bilingual() -> bool {
+  static_page_is_bilingual("about")
+}
+
+#[cfg(feature = "server")]
+fn read_static_page_sync(
+  slug: &str,
+  lang: Option<&str>,
+) -> Result<Option<StaticPageResponse>, ServerFnError> {
+  if !is_valid_static_page_slug(slug) {
+    return Ok(None);
+  }
+  let target_lang = match lang {
+    Some("en") => app_core::i18n::Language::En,
+    Some("zh") => app_core::i18n::Language::Zh,
+    _ => SiteConfig::active().default_language_enum(),
+  };
+  let pages_dir = active_static_pages_dir(slug);
+  let Some((target, has_bilingual)) =
+    resolve_static_page_file_in_dir(&pages_dir, slug, target_lang)
+  else {
+    return Ok(None);
+  };
+  match std::fs::read_to_string(target) {
+    Ok(content) => Ok(Some(StaticPageResponse { content, has_bilingual })),
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(e) => {
+      tracing::warn!(slug, error = %e, "static_page: read failed");
+      Err(ServerFnError::new(format!("Failed to read static page '{slug}'")))
+    }
+  }
+}
+
+/// Fetch a whitelisted static Markdown page (`about`, `terms`, `privacy`, `pricing`).
+#[post("/api/pages/static")]
+pub async fn get_static_page(
+  slug: String,
+  lang: Option<String>,
+) -> Result<Option<StaticPageResponse>, ServerFnError> {
+  #[cfg(feature = "server")]
+  {
+    read_static_page_sync(&slug, lang.as_deref())
+  }
+  #[cfg(not(feature = "server"))]
+  {
+    let _ = (slug, lang);
+    Ok(None)
+  }
+}
+
+/// About page content (backward-compatible endpoint delegating to `get_static_page("about")`).
 #[post("/api/pages/about")]
 pub async fn get_about_page(
   lang: Option<String>,
 ) -> Result<Option<AboutPageResponse>, ServerFnError> {
   #[cfg(feature = "server")]
   {
-    let target_lang = match lang.as_deref() {
-      Some("en") => app_core::i18n::Language::En,
-      Some("zh") => app_core::i18n::Language::Zh,
-      _ => SiteConfig::active().default_language_enum(),
-    };
-    let pages_dir = active_about_pages_dir();
-    let Some((target, has_bilingual)) = resolve_about_file_in_dir(&pages_dir, target_lang) else {
-      return Ok(None);
-    };
-    match std::fs::read_to_string(target) {
-      Ok(content) => Ok(Some(AboutPageResponse { content, has_bilingual })),
-      Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-      Err(e) => {
-        tracing::warn!(error = %e, "about: read failed");
-        Err(ServerFnError::new("读取 About 页失败"))
-      }
-    }
+    read_static_page_sync("about", lang.as_deref())
   }
   #[cfg(not(feature = "server"))]
   {
@@ -892,12 +978,34 @@ pub async fn get_active_layout() -> Result<String, ServerFnError> {
 
 #[cfg(all(test, feature = "server"))]
 mod tests {
-  use super::{resolve_about_file_in_dir, select_about_pages_dir};
+  use super::{
+    is_valid_static_page_slug, read_static_page_sync, resolve_static_page_file_in_dir,
+    select_static_pages_dir, static_page_slug_for_path,
+  };
   use app_core::i18n::Language;
 
   #[test]
-  fn about_bilingual_resolves_english_companion_and_falls_back_cleanly() {
-    let tmp = std::env::temp_dir().join(format!("dp-about-i18n-{}", std::process::id()));
+  fn static_page_whitelist_accepts_known_slugs_and_blocks_traversal() {
+    for slug in ["about", "terms", "privacy", "pricing"] {
+      assert!(is_valid_static_page_slug(slug), "expected allowed slug {slug}");
+    }
+    for bad in ["", "../site.json", "about/../../Cargo.toml", "secret", "TERMS", "terms.md"] {
+      assert!(!is_valid_static_page_slug(bad), "expected rejected slug {bad}");
+    }
+    assert_eq!(static_page_slug_for_path("/about"), Some("about"));
+    assert_eq!(static_page_slug_for_path("/terms"), Some("terms"));
+    assert_eq!(static_page_slug_for_path("/privacy"), Some("privacy"));
+    assert_eq!(static_page_slug_for_path("/pricing"), Some("pricing"));
+    assert_eq!(static_page_slug_for_path("/terms/extra"), None);
+    assert_eq!(static_page_slug_for_path("/docs"), None);
+
+    // Non-whitelisted slug must return Ok(None) without reading disk.
+    assert_eq!(read_static_page_sync("../Cargo.toml", Some("en")).unwrap(), None);
+  }
+
+  #[test]
+  fn static_pages_resolve_bilingual_companions_and_isolate_single_lang_overrides() {
+    let tmp = std::env::temp_dir().join(format!("dp-static-pages-i18n-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let asset_pages = tmp.join("assets_pages");
     let custom_pages = tmp.join("custom_pages");
@@ -907,22 +1015,41 @@ mod tests {
     std::fs::write(asset_pages.join("about.md"), "# 关于").unwrap();
     std::fs::write(asset_pages.join("about.en.md"), "# About").unwrap();
 
-    // 1. 未挂载自定义 about 时使用内置双语目录
-    assert_eq!(select_about_pages_dir(&custom_pages, &asset_pages), asset_pages);
-    let (en_file, bi1) = resolve_about_file_in_dir(&asset_pages, Language::En).unwrap();
+    // 1. No custom about override → uses embedded bilingual directory.
+    assert_eq!(select_static_pages_dir("about", &custom_pages, &asset_pages), asset_pages);
+    let (en_file, bi1) =
+      resolve_static_page_file_in_dir(&asset_pages, "about", Language::En).unwrap();
     assert_eq!(en_file, asset_pages.join("about.en.md"));
     assert!(bi1);
-    let (zh_file, bi2) = resolve_about_file_in_dir(&asset_pages, Language::Zh).unwrap();
+    let (zh_file, bi2) =
+      resolve_static_page_file_in_dir(&asset_pages, "about", Language::Zh).unwrap();
     assert_eq!(zh_file, asset_pages.join("about.md"));
     assert!(bi2);
 
-    // 2. 挂载目录仅提供单语 about.md 时，英文请求必须回退到该挂载目录内的中文版，不得串读内置英文版
+    // 2. Single-language custom about.md must not leak embedded about.en.md.
     std::fs::write(custom_pages.join("about.md"), "# 我的站点").unwrap();
-    let chosen_dir = select_about_pages_dir(&custom_pages, &asset_pages);
+    let chosen_dir = select_static_pages_dir("about", &custom_pages, &asset_pages);
     assert_eq!(chosen_dir, custom_pages);
-    let (fallback, bi3) = resolve_about_file_in_dir(&chosen_dir, Language::En).unwrap();
+    let (fallback, bi3) =
+      resolve_static_page_file_in_dir(&chosen_dir, "about", Language::En).unwrap();
     assert_eq!(fallback, custom_pages.join("about.md"));
     assert!(!bi3);
+
+    // 3. Compliance pages (terms/privacy/pricing): missing returns None; bilingual resolves per lang.
+    assert!(resolve_static_page_file_in_dir(&custom_pages, "terms", Language::En).is_none());
+    assert!(resolve_static_page_file_in_dir(&custom_pages, "../secret", Language::En).is_none());
+    std::fs::write(custom_pages.join("terms.md"), "# 服务条款").unwrap();
+    std::fs::write(custom_pages.join("terms.en.md"), "# Terms").unwrap();
+    std::fs::write(custom_pages.join("pricing.en.md"), "# Pricing").unwrap();
+
+    let (terms_en, terms_bi) =
+      resolve_static_page_file_in_dir(&custom_pages, "terms", Language::En).unwrap();
+    assert_eq!(terms_en, custom_pages.join("terms.en.md"));
+    assert!(terms_bi);
+    let (pricing_zh, pricing_bi) =
+      resolve_static_page_file_in_dir(&custom_pages, "pricing", Language::Zh).unwrap();
+    assert_eq!(pricing_zh, custom_pages.join("pricing.en.md"));
+    assert!(!pricing_bi);
 
     let _ = std::fs::remove_dir_all(&tmp);
   }

@@ -121,6 +121,25 @@ fn xml_response(content_type: &str, cache_control: &str, body: String) -> axum::
     .unwrap_or_else(|_| axum::response::Response::new(axum::body::Body::empty()))
 }
 
+const COMPLIANCE_STATIC_PAGE_SLUGS: &[&str] = &["terms", "privacy", "pricing"];
+
+/// Collect sitemap paths for optional compliance/commercial static pages that exist on disk.
+fn collect_existing_static_page_paths(
+  exists: impl Fn(&str) -> bool,
+  is_bilingual: impl Fn(&str) -> bool,
+) -> Vec<String> {
+  let mut out = Vec::new();
+  for &slug in COMPLIANCE_STATIC_PAGE_SLUGS {
+    if exists(slug) {
+      out.push(format!("/{slug}"));
+      if is_bilingual(slug) {
+        out.push(format!("/{slug}?lang=en"));
+      }
+    }
+  }
+  out
+}
+
 async fn sitemap_handler(base: String, ext: Arc<SeoExtensions>) -> axum::response::Response {
   use widgets::build_sitemap_xml;
 
@@ -144,6 +163,14 @@ async fn sitemap_handler(base: String, ext: Arc<SeoExtensions>) -> axum::respons
   }
   if is_on("about") && crate::server::about_page_is_bilingual() {
     static_paths.push("/about?lang=en".to_string());
+  }
+  for path in collect_existing_static_page_paths(
+    crate::server::static_page_exists,
+    crate::server::static_page_is_bilingual,
+  ) {
+    if !static_paths.iter().any(|p| p == &path) {
+      static_paths.push(path);
+    }
   }
   // 站点自定义顶栏站内导航（如 dioxuspress.dev 的 /templates）自动纳入 sitemap。
   let site_cfg = app_core::settings::SiteConfig::active();
@@ -695,6 +722,18 @@ mod tests {
       let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
       assert_ne!(&body[..], b"ssr-fallback", "route must be intercepted by SEO router");
     }
+  }
+
+  #[test]
+  fn compliance_static_pages_only_enter_sitemap_when_files_exist() {
+    let none = collect_existing_static_page_paths(|_| false, |_| false);
+    assert!(none.is_empty());
+
+    let mixed = collect_existing_static_page_paths(
+      |slug| matches!(slug, "terms" | "pricing"),
+      |slug| slug == "pricing",
+    );
+    assert_eq!(mixed, vec!["/terms", "/pricing", "/pricing?lang=en"]);
   }
 
   /// 非根目录下 index.md(x) 的数量（根 index 是 /docs 本身，已在静态路径里）。

@@ -111,6 +111,10 @@ footer.col.content = Content
 footer.col.community = Community
 footer.col.topics = Topics
 footer.about = About
+footer.terms = Terms & Refunds
+footer.privacy = Privacy Policy
+footer.pricing = Pricing
+footer.support = Support
 footer.rss = RSS feed
 
 # ── Home Hero ──

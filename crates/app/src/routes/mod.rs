@@ -15,7 +15,7 @@ use crate::components::module_gate::{use_enabled_modules, ModuleGate};
 use crate::components::nav::Navbar;
 use crate::components::view::Container;
 use crate::i18n::{t, use_i18n, Language};
-use crate::server::get_about_page;
+use crate::server::get_static_page;
 use module_blog::server::{get_blog_content, list_blog_page};
 use module_cases::cases::{CaseDetailPage, CasesIndexPage};
 #[cfg(feature = "course")]
@@ -224,6 +224,13 @@ mod route_def {
 
         #[route("/about")]
         About {},
+
+        #[route("/terms")]
+        Terms {},
+        #[route("/privacy")]
+        Privacy {},
+        #[route("/pricing")]
+        Pricing {},
 
         // 注意：SPA 路由使用单数 /course，避免与静态 ServeDir(/courses) 冲突
         #[route("/course")]
@@ -685,21 +692,27 @@ pub fn CaseDetail(slug: String) -> Element {
   }
 }
 
-/// /about：渲染 `assets/pages/about.md`（frontmatter 的 title / description 进 head）。
 #[component]
-pub fn About() -> Element {
+fn StaticPageShell(
+  slug: &'static str,
+  path: &'static str,
+  fallback_title_key: &'static str,
+  #[props(default = "max-w-3xl")] max_width_class: &'static str,
+) -> Element {
   rsx! {
-      ModuleGate { id: "about".to_string(),
-          section { class: "py-12 bg-white dark:bg-slate-950",
-              Container {
-                  div { class: "max-w-3xl mx-auto text-slate-700 dark:text-slate-200",
-                      SuspenseBoundary {
-                          fallback: |_| rsx! {
-                              div { class: "flex items-center justify-center py-20",
-                                  Spinner { size: SpinnerSize::Lg, class: "border-t-primary" }
-                              }
-                          },
-                          AboutBody {}
+      section { class: "py-12 bg-white dark:bg-slate-950",
+          Container {
+              div { class: "{max_width_class} mx-auto text-slate-700 dark:text-slate-200",
+                  SuspenseBoundary {
+                      fallback: |_| rsx! {
+                          div { class: "flex items-center justify-center py-20",
+                              Spinner { size: SpinnerSize::Lg, class: "border-t-primary" }
+                          }
+                      },
+                      StaticPageBody {
+                          slug: slug.to_string(),
+                          path: path.to_string(),
+                          fallback_title_key: fallback_title_key.to_string(),
                       }
                   }
               }
@@ -708,28 +721,68 @@ pub fn About() -> Element {
   }
 }
 
+/// /about: renders `pages/about[.en].{mdx,md}` (frontmatter title/description go into `<head>`).
 #[component]
-fn AboutBody() -> Element {
+pub fn About() -> Element {
+  rsx! {
+      ModuleGate { id: "about".to_string(),
+          StaticPageShell { slug: "about", path: "/about", fallback_title_key: "footer.about" }
+      }
+  }
+}
+
+/// /terms: renders `pages/terms[.en].{mdx,md}` (terms of service & refund policy).
+#[component]
+pub fn Terms() -> Element {
+  rsx! {
+      StaticPageShell { slug: "terms", path: "/terms", fallback_title_key: "footer.terms" }
+  }
+}
+
+/// /privacy: renders `pages/privacy[.en].{mdx,md}` (privacy policy).
+#[component]
+pub fn Privacy() -> Element {
+  rsx! {
+      StaticPageShell { slug: "privacy", path: "/privacy", fallback_title_key: "footer.privacy" }
+  }
+}
+
+/// /pricing: renders `pages/pricing[.en].{mdx,md}` (public pricing & digital deliverables).
+#[component]
+pub fn Pricing() -> Element {
+  rsx! {
+      StaticPageShell {
+          slug: "pricing",
+          path: "/pricing",
+          fallback_title_key: "footer.pricing",
+          max_width_class: "max-w-4xl",
+      }
+  }
+}
+
+#[component]
+fn StaticPageBody(slug: String, path: String, fallback_title_key: String) -> Element {
   let lang = use_i18n();
   let lang_code = match lang() {
     Language::En => Some("en".to_string()),
     Language::Zh => Some("zh".to_string()),
   };
-  let page =
-    use_server_future(use_reactive!(|lang_code| async move { get_about_page(lang_code).await }))?;
+  let page = use_server_future(use_reactive!(|slug, lang_code| async move {
+    get_static_page(slug, lang_code).await
+  }))?;
   match page() {
     Some(Ok(Some(resp))) => {
       let (meta, _body) = parse_mdx(&resp.content);
       let title =
-        if meta.title.is_empty() { t(lang(), "footer.about") } else { meta.title.clone() };
+        if meta.title.is_empty() { t(lang(), &fallback_title_key) } else { meta.title.clone() };
       rsx! {
           widgets::PageMetaTags {
               title,
               description: meta.description.clone().unwrap_or_default(),
-              path: "/about".to_string(),
+              path: path.clone(),
               bilingual: resp.has_bilingual.then_some(lang() == Language::En),
           }
-          Markdown { content: resp.content, blog_id: "about".to_string() }
+          Markdown { content: resp.content, blog_id: slug }
       }
     }
     Some(Ok(None)) => rsx! { widgets::NotFound { message: t(lang(), "common.not_found") } },
@@ -796,6 +849,12 @@ mod tests {
       Some(Route::AdminModerationSettings {})
     );
     assert_eq!(Route::from_str("/podcast").ok(), Some(Route::Podcast {}));
+    assert_eq!(Route::from_str("/about").ok(), Some(Route::About {}));
+    assert_eq!(Route::from_str("/terms").ok(), Some(Route::Terms {}));
+    assert_eq!(Route::from_str("/terms?lang=en").ok(), Some(Route::Terms {}));
+    assert_eq!(Route::from_str("/privacy").ok(), Some(Route::Privacy {}));
+    assert_eq!(Route::from_str("/pricing").ok(), Some(Route::Pricing {}));
+    assert_eq!(Route::from_str("/pricing?lang=en").ok(), Some(Route::Pricing {}));
     assert_eq!(
       Route::from_str("/podcast/ai-deep-dive").ok(),
       Some(Route::PodcastEpisode { slug: "ai-deep-dive".to_string() })
