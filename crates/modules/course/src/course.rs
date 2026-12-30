@@ -14,7 +14,7 @@ use widgets::Markdown;
 
 use app_core::i18n::{t, Language};
 
-use crate::pricing::{use_region, Pricing};
+use crate::pricing::{use_region, Pricing, Region};
 
 /// 当前语言（缺省 Zh）。O11：课程列表 / 详情 / 目录文案随语言切换。
 fn current_lang() -> Language {
@@ -98,8 +98,23 @@ fn CoursesList() -> Element {
   }
 }
 
+/// Public price/tier badge for a course card: `"Pro"` for `pro` tier, regional list price
+/// for `paid` courses with a positive price, and `None` for free courses.
+pub fn course_card_price_badge(course: &CourseSummary, region: Region) -> Option<String> {
+  if course.access_tier == "pro" {
+    Some("Pro".to_string())
+  } else if course.access_tier == "paid"
+    && (course.price > 0 || course.price_usd.is_some_and(|u| u > 0))
+  {
+    Some(course.pricing().list_price(region).label())
+  } else {
+    None
+  }
+}
+
 #[component]
 fn CourseCard(course: CourseSummary) -> Element {
+  let price_badge = course_card_price_badge(&course, use_region());
   let CourseSummary {
     slug,
     title,
@@ -133,9 +148,21 @@ fn CourseCard(course: CourseSummary) -> Element {
           }
           // 内容
           div { class: "p-6",
-              if let Some(ref lv) = level {
-                  span { class: "inline-block text-[10px] font-bold uppercase tracking-widest text-primary mb-2",
-                      "{lv}"
+              if level.is_some() || price_badge.is_some() {
+                  div { class: "flex items-center justify-between gap-2 mb-2",
+                      if let Some(ref lv) = level {
+                          span { class: "inline-block text-[10px] font-bold uppercase tracking-widest text-primary",
+                              "{lv}"
+                          }
+                      }
+                      if let Some(ref price_label) = price_badge {
+                          Badge {
+                              variant: BadgeVariant::Default,
+                              style: BadgeStyle::Soft,
+                              class: "ml-auto rounded-full font-semibold",
+                              "{price_label}"
+                          }
+                      }
                   }
               }
               h3 { class: "text-lg font-bold text-slate-900 dark:text-white group-hover:text-primary transition-colors mb-2 line-clamp-2",
@@ -2005,5 +2032,50 @@ fn AnnotationListItem(kind: String, path: String, anno: Annotation) -> Element {
               }
           }
       }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::course_card_price_badge;
+  use crate::pricing::Region;
+  use crate::server::CourseSummary;
+
+  fn summary(tier: &str, price: i64, currency: &str, price_usd: Option<i64>) -> CourseSummary {
+    CourseSummary {
+      slug: "demo".to_string(),
+      title: "Demo Course".to_string(),
+      description: String::new(),
+      cover: None,
+      tags: Vec::new(),
+      level: None,
+      order: 1,
+      chapter_count: 1,
+      lesson_count: 3,
+      access_tier: tier.to_string(),
+      price,
+      currency: currency.to_string(),
+      price_usd,
+    }
+  }
+
+  #[test]
+  fn course_card_price_badge_respects_tier_and_region() {
+    let free = summary("free", 0, "CNY", None);
+    assert_eq!(course_card_price_badge(&free, Region::Mainland), None);
+    assert_eq!(course_card_price_badge(&free, Region::Overseas), None);
+
+    let paid_dual = summary("paid", 9900, "CNY", Some(1900));
+    assert_eq!(course_card_price_badge(&paid_dual, Region::Mainland).as_deref(), Some("¥99"));
+    assert_eq!(course_card_price_badge(&paid_dual, Region::Overseas).as_deref(), Some("$19"));
+
+    let paid_usd_only = summary("paid", 0, "CNY", Some(2900));
+    assert_eq!(course_card_price_badge(&paid_usd_only, Region::Overseas).as_deref(), Some("$29"));
+
+    let paid_zero = summary("paid", 0, "CNY", None);
+    assert_eq!(course_card_price_badge(&paid_zero, Region::Mainland), None);
+
+    let pro = summary("pro", 0, "CNY", None);
+    assert_eq!(course_card_price_badge(&pro, Region::Overseas).as_deref(), Some("Pro"));
   }
 }

@@ -182,7 +182,7 @@
       "type": "object"
     },
     "FooterSettings": {
-      "description": "页脚自定义信息（口号、版权、备案号、社交链接、多列分组）。",
+      "description": "页脚自定义信息（口号、版权、备案号、客服邮箱、法务链接、社交链接、多列分组）。",
       "properties": {
         "columns": {
           "default": [],
@@ -216,6 +216,14 @@
             "null"
           ]
         },
+        "legal_links": {
+          "default": [],
+          "description": "可选页脚法务与商业合规链接（如 `/pricing`、`/terms`、`/privacy`）；留空时不渲染。",
+          "items": {
+            "$ref": "#/$defs/FooterLink"
+          },
+          "type": "array"
+        },
         "social": {
           "default": [],
           "description": "页脚「社区」栏展示的外部社交链接（GitHub / X / Discord 等）。",
@@ -223,6 +231,14 @@
             "$ref": "#/$defs/SocialLink"
           },
           "type": "array"
+        },
+        "support_email": {
+          "default": null,
+          "description": "可选客服与合规联系邮箱（如 `\"support@example.com\"`）；非空时在页脚展示 `mailto:` 链接。",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "tagline": {
           "default": null,
@@ -660,7 +676,9 @@
         "copyright": null,
         "icp": null,
         "icp_url": null,
+        "legal_links": [],
         "social": [],
+        "support_email": null,
         "tagline": null,
         "tagline_en": null
       },

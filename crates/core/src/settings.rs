@@ -282,7 +282,7 @@ impl FeatureItem {
   }
 }
 
-/// 页脚自定义信息（口号、版权、备案号、社交链接、多列分组）。
+/// 页脚自定义信息（口号、版权、备案号、客服邮箱、法务链接、社交链接、多列分组）。
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct FooterSettings {
@@ -301,12 +301,29 @@ pub struct FooterSettings {
   /// 备案跳转链接（默认 `"https://beian.miit.gov.cn/"`）。
   #[serde(default)]
   pub icp_url: Option<String>,
+  /// 可选客服与合规联系邮箱（如 `"support@example.com"`）；非空时在页脚展示 `mailto:` 链接。
+  #[serde(default)]
+  pub support_email: Option<String>,
+  /// 可选页脚法务与商业合规链接（如 `/pricing`、`/terms`、`/privacy`）；留空时不渲染。
+  #[serde(default)]
+  pub legal_links: Vec<FooterLink>,
   /// 页脚「社区」栏展示的外部社交链接（GitHub / X / Discord 等）。
   #[serde(default)]
   pub social: Vec<SocialLink>,
   /// 类 Docusaurus 多列页脚链接分组（非空时在 `DocsShell` 中优先渲染）。
   #[serde(default)]
   pub columns: Vec<FooterColumn>,
+}
+
+impl FooterSettings {
+  /// 返回过滤掉空文案或非法 URL 后的有效页脚法务/合规链接。
+  pub fn valid_legal_links(&self) -> Vec<&FooterLink> {
+    self
+      .legal_links
+      .iter()
+      .filter(|lnk| non_empty_str(Some(lnk.label.as_str())).is_some() && lnk.safe_href().is_some())
+      .collect()
+  }
 }
 
 /// 多列结构化页脚单列配置。
@@ -352,6 +369,54 @@ impl FooterLink {
       Language::Zh => &self.label,
     }
   }
+
+  /// 校验并返回安全的跳转目标：允许站内相对路径（以单 `/` 开头）、`https://`、`http://` 或 `mailto:`。
+  pub fn safe_href(&self) -> Option<&str> {
+    let trimmed = self.href.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+      return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('/') {
+      if rest.starts_with('/') {
+        return None;
+      }
+      return Some(trimmed);
+    }
+    if let Some(rest) = trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("http://"))
+    {
+      let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+      if host.is_empty() || host.starts_with('.') || host.ends_with('.') || !host.contains('.') {
+        return None;
+      }
+      return Some(trimmed);
+    }
+    if let Some(addr) = trimmed.strip_prefix("mailto:") {
+      let email = addr.split('?').next().unwrap_or("");
+      if is_valid_support_email(email) {
+        return Some(trimmed);
+      }
+    }
+    None
+  }
+}
+
+fn is_valid_support_email(raw: &str) -> bool {
+  let trimmed = raw.trim();
+  if trimmed.is_empty()
+    || trimmed.len() > 254
+    || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+  {
+    return false;
+  }
+  let Some((local, domain)) = trimmed.split_once('@') else {
+    return false;
+  };
+  !local.is_empty()
+    && !domain.is_empty()
+    && !domain.contains('@')
+    && !domain.starts_with('.')
+    && !domain.ends_with('.')
+    && domain.contains('.')
 }
 
 /// 页脚外部社交或社区链接。
@@ -784,6 +849,11 @@ impl SiteConfig {
     Some((icp, url))
   }
 
+  /// 页脚客服/支持邮箱（经格式校验，未配置或非法时返回 `None`）。
+  pub fn footer_support_email(&self) -> Option<&str> {
+    non_empty_str(self.footer.support_email.as_deref()).filter(|e| is_valid_support_email(e))
+  }
+
   /// 首页 Hero 顶部胶囊标：优先取对应语言，英文未配时回退中文。
   pub fn hero_badge(&self, lang: Language) -> Option<&str> {
     match lang {
@@ -925,8 +995,17 @@ const KNOWN_HERO_KEYS: &[&str] = &[
 ];
 const KNOWN_FEATURE_KEYS: &[&str] =
   &["icon", "title", "title_en", "description", "description_en", "href"];
-const KNOWN_FOOTER_KEYS: &[&str] =
-  &["tagline", "tagline_en", "copyright", "icp", "icp_url", "social", "columns"];
+const KNOWN_FOOTER_KEYS: &[&str] = &[
+  "tagline",
+  "tagline_en",
+  "copyright",
+  "icp",
+  "icp_url",
+  "support_email",
+  "legal_links",
+  "social",
+  "columns",
+];
 const KNOWN_SOCIAL_KEYS: &[&str] = &["label", "url"];
 const KNOWN_FOOTER_COL_KEYS: &[&str] = &["title", "title_en", "links"];
 const KNOWN_FOOTER_LINK_KEYS: &[&str] = &["label", "label_en", "href"];
@@ -1000,6 +1079,18 @@ pub fn diagnose_site_json(
   }
   if let Some(footer) = root_obj.get("footer").and_then(|v| v.as_object()) {
     check_object_keys(footer, "footer", KNOWN_FOOTER_KEYS, &mut diags);
+    if let Some(legal) = footer.get("legal_links").and_then(|v| v.as_array()) {
+      for (idx, item) in legal.iter().enumerate() {
+        if let Some(obj) = item.as_object() {
+          check_object_keys(
+            obj,
+            &format!("footer.legal_links[{idx}]"),
+            KNOWN_FOOTER_LINK_KEYS,
+            &mut diags,
+          );
+        }
+      }
+    }
     if let Some(social) = footer.get("social").and_then(|v| v.as_array()) {
       for (idx, item) in social.iter().enumerate() {
         if let Some(obj) = item.as_object() {
@@ -1134,6 +1225,33 @@ pub fn diagnose_site_json(
       diags.push(ConfigDiagnostic {
         field: "auth.providers".to_string(),
         message: format!("unknown auth provider {trimmed:?} (ignored)"),
+      });
+    }
+  }
+
+  if let Some(raw_email) = non_empty_str(cfg.footer.support_email.as_deref()) {
+    if !is_valid_support_email(raw_email) {
+      diags.push(ConfigDiagnostic {
+        field: "footer.support_email".to_string(),
+        message: format!("invalid support email address {raw_email:?} (ignored)"),
+      });
+    }
+  }
+
+  for (idx, link) in cfg.footer.legal_links.iter().enumerate() {
+    if non_empty_str(Some(link.label.as_str())).is_none() {
+      diags.push(ConfigDiagnostic {
+        field: format!("footer.legal_links[{idx}].label"),
+        message: "footer legal link label must not be empty (entry ignored)".to_string(),
+      });
+    }
+    if link.safe_href().is_none() {
+      diags.push(ConfigDiagnostic {
+        field: format!("footer.legal_links[{idx}].href"),
+        message: format!(
+          "footer legal link href {:?} must be a relative /path, http(s)://, or mailto: URL (entry ignored)",
+          link.href
+        ),
       });
     }
   }
@@ -1867,5 +1985,55 @@ mod tests {
     let fields: Vec<&str> = diags.iter().map(|d| d.field.as_str()).collect();
     assert!(fields.contains(&"podcast.platform"), "{diags:#?}");
     assert!(fields.contains(&"podcast.platforms[0].href"), "{diags:#?}");
+  }
+
+  #[test]
+  fn footer_support_email_and_legal_links_validate_cleanly_and_flag_unsafe_entries() {
+    let valid_json = r#"{
+      "footer": {
+        "support_email": " support@example.com ",
+        "legal_links": [
+          { "label": "价格方案", "label_en": "Pricing", "href": "/pricing" },
+          { "label": "服务条款与退款", "label_en": "Terms & Refunds", "href": "/terms" },
+          { "label": "隐私政策", "label_en": "Privacy", "href": "/privacy" },
+          { "label": "状态页", "label_en": "Status", "href": "https://status.example.com" }
+        ]
+      }
+    }"#;
+    let cfg: SiteConfig = serde_json::from_str(valid_json).expect("valid footer config");
+    assert_eq!(cfg.footer_support_email(), Some("support@example.com"));
+    let links = cfg.footer.valid_legal_links();
+    assert_eq!(links.len(), 4);
+    assert_eq!(links[0].label_for(Language::Zh), "价格方案");
+    assert_eq!(links[0].label_for(Language::En), "Pricing");
+    assert_eq!(links[0].safe_href(), Some("/pricing"));
+    assert_eq!(links[3].safe_href(), Some("https://status.example.com"));
+    assert!(diagnose_site_json(valid_json, None, None).is_empty());
+
+    // Red path: malformed email + javascript:/protocol-relative/empty legal links must be rejected and flagged.
+    let invalid_json = r#"{
+      "footer": {
+        "support_email": "not-an-email",
+        "legal_links": [
+          { "label": "XSS", "href": "javascript:alert(1)" },
+          { "label": "OpenRedirect", "href": "//evil.example/phish" },
+          { "label": "   ", "href": "/privacy" },
+          { "label": "Valid", "href": "/terms" }
+        ]
+      }
+    }"#;
+    let invalid_cfg: SiteConfig = serde_json::from_str(invalid_json).expect("parse invalid footer");
+    assert_eq!(invalid_cfg.footer_support_email(), None);
+    let safe_only = invalid_cfg.footer.valid_legal_links();
+    assert_eq!(safe_only.len(), 1);
+    assert_eq!(safe_only[0].safe_href(), Some("/terms"));
+
+    let diags = diagnose_site_json(invalid_json, None, None);
+    let fields: Vec<&str> = diags.iter().map(|d| d.field.as_str()).collect();
+    assert!(fields.contains(&"footer.support_email"), "{diags:#?}");
+    assert!(fields.contains(&"footer.legal_links[0].href"), "{diags:#?}");
+    assert!(fields.contains(&"footer.legal_links[1].href"), "{diags:#?}");
+    assert!(fields.contains(&"footer.legal_links[2].label"), "{diags:#?}");
+    assert!(!fields.contains(&"footer.legal_links[3].href"), "{diags:#?}");
   }
 }

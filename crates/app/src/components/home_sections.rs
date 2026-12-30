@@ -228,14 +228,7 @@ fn CourseCard(course: CourseSummary) -> Element {
   let first = course.title.chars().next().unwrap_or('R');
   let lessons = format!("{} {}", course.lesson_count, lang().pick("节课", "lessons"));
   let region = module_course::pricing::use_region();
-  // 价格/层级徽章：pro → "Pro"，paid 且有价 → 按地区的标价，free → 无。
-  let price_label = if course.access_tier == "pro" {
-    Some("Pro".to_string())
-  } else if course.access_tier == "paid" && course.price > 0 {
-    Some(course.pricing().list_price(region).label())
-  } else {
-    None
-  };
+  let price_label = module_course::course::course_card_price_badge(&course, region);
   let href = format!("/course/{}", course.slug);
   rsx! {
       Link {

@@ -111,6 +111,10 @@ footer.col.content = 内容
 footer.col.community = 社区
 footer.col.topics = 专题
 footer.about = 关于
+footer.terms = 服务条款与退款政策
+footer.privacy = 隐私政策
+footer.pricing = 价格方案
+footer.support = 联系支持
 footer.rss = RSS 订阅
 
 # ── 首页 Hero ──
