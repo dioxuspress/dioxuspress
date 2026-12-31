@@ -37,6 +37,25 @@ pub struct CreemConfig {
   pub return_base: String,
 }
 
+impl CreemConfig {
+  /// 构造配置（按 `api_key` 前缀自动路由 `test-api.creem.io` / `api.creem.io`）。
+  pub fn new(
+    api_key: impl Into<String>,
+    webhook_secret: impl Into<String>,
+    return_base: impl Into<String>,
+  ) -> Self {
+    let api_key = api_key.into();
+    let api_base = default_api_base(&api_key).to_string();
+    Self {
+      api_key,
+      webhook_secret: webhook_secret.into(),
+      api_base,
+      default_product_id: None,
+      return_base: return_base.into().trim_end_matches('/').to_string(),
+    }
+  }
+}
+
 /// [`config`] 必读的变量，启动自检用（`CREEM_API_BASE`、`CREEM_DEFAULT_PRODUCT_ID` 可选）。
 pub(crate) const REQUIRED_ENV: &[&str] =
   &["CREEM_API_KEY", "CREEM_WEBHOOK_SECRET", "PAY_NOTIFY_BASE"];
@@ -95,6 +114,15 @@ pub fn verify_notify(cfg: &CreemConfig, header: &str, body: &str) -> bool {
 
 fn str_field(v: &serde_json::Value) -> Option<String> {
   v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string)
+}
+
+/// 从已验签的 Creem `checkout.*` webhook 中提取我方订单号（`out_trade_no`）。
+/// 返回 `None` 表示该结账不带本站订单引用（例如 Creem Dashboard 托管的静态直购链接）。
+pub fn checkout_out_trade_no(event: &serde_json::Value) -> Option<String> {
+  let obj = &event["object"];
+  str_field(&obj["request_id"])
+    .or_else(|| str_field(&obj["order"]["request_id"]))
+    .or_else(|| str_field(&obj["metadata"]["out_trade_no"]))
 }
 
 /// 已验签的 Creem webhook 若表示资金已全额退回或发生拒付，返回对应的 Creem `order.id`
@@ -236,8 +264,7 @@ impl PaymentProvider for CreemProvider {
     };
     let kind = event["eventType"].as_str().unwrap_or("");
     let obj = &event["object"];
-    let out_trade_no = str_field(&obj["request_id"])
-      .or_else(|| str_field(&obj["metadata"]["out_trade_no"]))
+    let out_trade_no = checkout_out_trade_no(event)
       .ok_or_else(|| PayError::Parse("Creem 回调缺 request_id / metadata.out_trade_no".into()))?;
     let order = &obj["order"];
     let order_status = order["status"].as_str().unwrap_or("");
@@ -482,5 +509,39 @@ mod tests {
       unreachable!("checkout_event returns Json");
     };
     assert_eq!(reversed_order_id(&chk), None);
+  }
+
+  #[test]
+  fn checkout_out_trade_no_handles_request_id_fallbacks_and_static_links() {
+    let from_top = serde_json::json!({
+      "eventType": "checkout.completed",
+      "object": { "request_id": "RIE_TOP", "order": { "request_id": "RIE_ORD" } }
+    });
+    assert_eq!(checkout_out_trade_no(&from_top).as_deref(), Some("RIE_TOP"));
+
+    let from_order = serde_json::json!({
+      "eventType": "checkout.completed",
+      "object": { "order": { "request_id": "RIE_ORD" } }
+    });
+    assert_eq!(checkout_out_trade_no(&from_order).as_deref(), Some("RIE_ORD"));
+
+    let from_meta = serde_json::json!({
+      "eventType": "checkout.completed",
+      "object": { "metadata": { "out_trade_no": "RIE_META" } }
+    });
+    assert_eq!(checkout_out_trade_no(&from_meta).as_deref(), Some("RIE_META"));
+
+    // Static Payment Link checkout carries neither request_id nor metadata.out_trade_no
+    let static_link = serde_json::json!({
+      "eventType": "checkout.completed",
+      "object": {
+        "id": "ch_static_1",
+        "status": "completed",
+        "request_id": "   ",
+        "order": { "id": "ord_static_1", "status": "paid", "amount": 2900, "currency": "USD" },
+        "metadata": {}
+      }
+    });
+    assert_eq!(checkout_out_trade_no(&static_link), None);
   }
 }

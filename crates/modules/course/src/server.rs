@@ -2747,13 +2747,12 @@ pub async fn handle_stripe_notify(signature: String, body: String) -> u16 {
 /// 处理 Creem webhook（由 app 的 Axum 路由 `/api/pay/creem/notify` 调用；§16）。
 ///
 /// 入参：`creem-signature` 头 + 原始 body（HMAC-SHA256 验签需逐字节一致）。
-/// 流程：验签（宿主侧）→ 全额退款 / 拒付走 `provider_reversal` → 仅 `checkout.completed`
-/// 进 `parse_notify` + 统一原子流水线（含金额/渠道/币种核验与幂等发货）。
+/// 流程：验签（宿主侧）→ 全额退款 / 拒付走 `provider_reversal` → 非 `checkout.completed`
+/// 或不带我方订单号的外链静态直购直接 200 确认 → 站内订单进 `parse_notify` + 统一原子流水线
+/// （含金额/渠道/币种核验与幂等发货）。
 /// 返回 HTTP 状态：200 确认；验签/报文非法 400；配置/DB 异常 500（触发 Creem 重试）。
 #[cfg(all(feature = "server", feature = "payments"))]
 pub async fn handle_creem_notify(signature: String, body: String) -> u16 {
-  use module_payment::{NotifyPayload, PaymentProvider};
-
   let provider = match module_payment::creem::CreemProvider::from_env() {
     Ok(p) => p,
     Err(e) => {
@@ -2761,11 +2760,22 @@ pub async fn handle_creem_notify(signature: String, body: String) -> u16 {
       return 500;
     }
   };
-  if !module_payment::creem::verify_notify(provider.config(), &signature, &body) {
+  handle_creem_notify_with(&provider, &signature, &body).await
+}
+
+#[cfg(all(feature = "server", feature = "payments"))]
+async fn handle_creem_notify_with(
+  provider: &module_payment::creem::CreemProvider,
+  signature: &str,
+  body: &str,
+) -> u16 {
+  use module_payment::{NotifyPayload, PaymentProvider};
+
+  if !module_payment::creem::verify_notify(provider.config(), signature, body) {
     tracing::warn!(target: "pay_audit", "creem notify: signature verify failed");
     return 400;
   }
-  let event = match serde_json::from_str::<serde_json::Value>(&body) {
+  let event = match serde_json::from_str::<serde_json::Value>(body) {
     Ok(v) => v,
     Err(e) => {
       tracing::warn!(target: "pay_audit", error = %e, "creem notify: bad body");
@@ -2773,11 +2783,12 @@ pub async fn handle_creem_notify(signature: String, body: String) -> u16 {
     }
   };
   let kind = event["eventType"].as_str().unwrap_or("");
+  let out_trade_no = module_payment::creem::checkout_out_trade_no(&event);
   tracing::info!(
     target: "pay_audit",
     provider = "creem",
     event_type = %kind,
-    out_trade_no = %event["object"]["request_id"].as_str().unwrap_or(""),
+    out_trade_no = %out_trade_no.as_deref().unwrap_or(""),
     order_id = %event["object"]["order"]["id"].as_str().unwrap_or(""),
     amount = event["object"]["order"]["amount"].as_i64().unwrap_or(-1),
     currency = %event["object"]["order"]["currency"].as_str().unwrap_or(""),
@@ -2787,6 +2798,17 @@ pub async fn handle_creem_notify(signature: String, body: String) -> u16 {
     return provider_reversal("creem", &order_id, kind).await;
   }
   if kind != "checkout.completed" {
+    return 200;
+  }
+  // 外链静态直购链接（Creem Dashboard Payment Link）不携带我方 request_id /
+  // metadata.out_trade_no，由 Creem 托管交付；验签通过后直接 200 确认，避免重试风暴。
+  if out_trade_no.is_none() {
+    tracing::info!(
+      target: "pay_audit",
+      provider = "creem",
+      order_id = %event["object"]["order"]["id"].as_str().unwrap_or(""),
+      "creem notify: external/static checkout without out_trade_no acknowledged"
+    );
     return 200;
   }
   let event = match provider.parse_notify(&NotifyPayload::Json(event)) {
@@ -4381,5 +4403,45 @@ mod tests {
     let dec21 = summary.recent_daily.iter().find(|d| d.day == "2026-12-21").unwrap();
     assert_eq!(dec21.paid_count, 1);
     assert_eq!(dec21.cny_cents, 500);
+  }
+
+  #[cfg(feature = "payments")]
+  #[tokio::test]
+  async fn creem_notify_acknowledges_static_checkout_and_rejects_bad_sig_or_broken_site_order() {
+    use module_payment::creem::{CreemConfig, CreemProvider};
+
+    let provider = CreemProvider::new(CreemConfig::new(
+      "creem_live_test",
+      "whsec_course_test_secret",
+      "https://example.com",
+    ));
+
+    // Independently computed with Python hmac.new(b"whsec_course_test_secret", body, sha256).
+    const STATIC_BODY: &str = r#"{"id":"evt_static_1","eventType":"checkout.completed","object":{"id":"ch_static_1","status":"completed","order":{"id":"ord_static_1","status":"paid","amount":2900,"currency":"USD"}}}"#;
+    const STATIC_SIG: &str = "f0dcfd21ede8b4605707ef21ddf993e700d1724ec6cd425700be38657e000511";
+
+    // Green: signed static Payment Link checkout (no request_id / metadata.out_trade_no) -> 200
+    assert_eq!(handle_creem_notify_with(&provider, STATIC_SIG, STATIC_BODY).await, 200);
+
+    // Red: forged signature on the exact same static checkout payload -> 400
+    assert_eq!(handle_creem_notify_with(&provider, "deadbeef", STATIC_BODY).await, 400);
+
+    // Red: signed in-site checkout WITH request_id but missing currency -> 400 (parse fails closed)
+    const MISSING_CUR_BODY: &str = r#"{"id":"evt_site_1","eventType":"checkout.completed","object":{"id":"ch_site_1","status":"completed","request_id":"RIE1","order":{"id":"ord_site_1","status":"paid","amount":1900,"currency":""}}}"#;
+    const MISSING_CUR_SIG: &str =
+      "c5d9ac4fdf39e32c8f89413b3645a7158a58602e9603266d0a4b38885bb8e1e1";
+    assert_eq!(handle_creem_notify_with(&provider, MISSING_CUR_SIG, MISSING_CUR_BODY).await, 400);
+
+    // Green: signed non-checkout event -> 200
+    const NON_CHECKOUT_BODY: &str =
+      r#"{"id":"evt_sub_1","eventType":"subscription.active","object":{"id":"sub_1"}}"#;
+    const NON_CHECKOUT_SIG: &str =
+      "a40b436d68f068693fc87c703cc7cef4a810b6807729ad5a678680ed355de411";
+    assert_eq!(handle_creem_notify_with(&provider, NON_CHECKOUT_SIG, NON_CHECKOUT_BODY).await, 200);
+
+    // Red: signed malformed JSON -> 400
+    const BAD_JSON_BODY: &str = "{not-json";
+    const BAD_JSON_SIG: &str = "a53511db46590e6eea027d3c67e5ec538f69a9336130098b31e96ed4ab4e33ea";
+    assert_eq!(handle_creem_notify_with(&provider, BAD_JSON_SIG, BAD_JSON_BODY).await, 400);
   }
 }
