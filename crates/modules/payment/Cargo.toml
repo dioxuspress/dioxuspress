@@ -38,11 +38,13 @@ tokio = { workspace = true, features = ["macros", "rt"] }
 
 [features]
 # 网关按 feature 选装，默认全开；关闭其一可裁剪对应协议实现。
-default = ["alipay", "wechat", "stripe"]
+default = ["alipay", "wechat", "stripe", "creem"]
 alipay = []
 wechat = []
 # 阶段 I：信用卡与海外支付方式（Checkout Session，PAYMENT_SPEC §15）
 stripe = []
+# Creem Merchant of Record（托管收银台 + HMAC-SHA256 Webhook，PAYMENT_SPEC §16）
+creem = []
 # server：启用网关实现 + crypto 工具 + notify 流水线（重依赖只进 server 目标，
 # 保证 web/wasm 目标只编译中立类型与 trait）。由调用方（module-course）的
 # server feature 经弱依赖 `module-payment?/server` 级联开启。

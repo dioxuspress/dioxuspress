@@ -37,6 +37,15 @@ impl ProductKind {
       ProductKind::Tip => false,
     }
   }
+
+  /// 该商品种类是否允许使用指定支付网关。
+  /// Creem 作为 Merchant of Record 不支持无具体数字交付物的纯打赏，仅向付费课程开放。
+  pub fn allows_provider(self, provider: &str) -> bool {
+    match self {
+      ProductKind::Course => true,
+      ProductKind::Tip => crate::pricing::provider_allows_tip(provider),
+    }
+  }
 }
 
 /// 打赏档位（人民币分, 美分）：¥1 / 5 / 10 / 20 / 50，海外 $1 / 2 / 3 / 5 / 10（DL6）。
@@ -120,5 +129,15 @@ mod tests {
   fn only_courses_grant_entitlements() {
     assert!(ProductKind::Course.grants_entitlement());
     assert!(!ProductKind::Tip.grants_entitlement());
+  }
+
+  #[test]
+  fn creem_is_restricted_to_deliverable_courses_only() {
+    assert!(ProductKind::Course.allows_provider("creem"));
+    assert!(!ProductKind::Tip.allows_provider("creem"));
+    for provider in ["alipay", "wechat", "stripe"] {
+      assert!(ProductKind::Course.allows_provider(provider));
+      assert!(ProductKind::Tip.allows_provider(provider));
+    }
   }
 }

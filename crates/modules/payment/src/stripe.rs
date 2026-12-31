@@ -211,6 +211,7 @@ impl PaymentProvider for StripeProvider {
       provider: "stripe".to_string(),
       out_trade_no,
       amount_cents: session["amount_total"].as_i64().unwrap_or(-1),
+      currency: str_field(&session["currency"]).map(|c| c.to_ascii_uppercase()),
       status: if paid {
         EVENT_STATUS_SUCCESS.to_string()
       } else {
@@ -239,6 +240,7 @@ impl PaymentProvider for StripeProvider {
         provider: "stripe".to_string(),
         out_trade_no: String::new(),
         amount_cents: -1,
+        currency: None,
         status: "not_found".to_string(),
         txn_id: None,
       });
@@ -248,6 +250,7 @@ impl PaymentProvider for StripeProvider {
       provider: "stripe".to_string(),
       out_trade_no: str_field(&intent["metadata"]["out_trade_no"]).unwrap_or_default(),
       amount_cents: intent["amount_received"].as_i64().unwrap_or(-1),
+      currency: str_field(&intent["currency"]).map(|c| c.to_ascii_uppercase()),
       status: if raw == "succeeded" { EVENT_STATUS_SUCCESS.to_string() } else { raw.to_string() },
       txn_id: str_field(&intent["id"]),
     })
@@ -337,6 +340,7 @@ mod tests {
       scene: "page".into(),
       client_ip: None,
       return_path: "/course/rust-basics".into(),
+      provider_product_id: None,
     };
     let OrderCall::Http(pr) = provider().build_order(&req).unwrap() else {
       panic!("Stripe 下单需要 HTTP");
@@ -364,6 +368,7 @@ mod tests {
       scene: "page".into(),
       client_ip: None,
       return_path: String::new(),
+      provider_product_id: None,
     };
     let p = provider();
     assert_eq!(

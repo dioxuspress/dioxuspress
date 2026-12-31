@@ -19,7 +19,8 @@ use dioxus_shadcn::{
 use app_core::i18n::t;
 
 use crate::pricing::{
-  channel_key, methods_for, region_key, set_region, switch_key, use_region, Price, Pricing, Region,
+  channel_key, methods_for, methods_for_tip, region_key, set_region, switch_key, use_region, Price,
+  Pricing, Region,
 };
 use crate::product::{tip_pricing, ProductKind, TIP_TIERS};
 use crate::server::{
@@ -94,9 +95,19 @@ pub fn PurchaseButton(course_slug: String, pricing: Pricing) -> Element {
 fn PurchaseForm(item: Item, pricing: Pricing) -> Element {
   let lang = current_lang();
   let region = use_region();
-  // 服务端已配置的网关；与地区取交集（DI4）。
+  // 课程付款后刷新页面解锁；打赏没有要解锁的，停在感谢页。
+  let is_tip = matches!(item, Item::Tip { .. });
+  // 服务端已配置的网关；与地区及商品类型/币种取交集（DI4 / §16）。
   let configured = use_resource(|| async move { payment_providers().await.unwrap_or_default() });
-  let methods = methods_for(region, &configured.read().clone().unwrap_or_default());
+  let configured_list = configured.read().clone().unwrap_or_default();
+  let methods: Vec<String> = if is_tip {
+    methods_for_tip(region, &configured_list)
+  } else {
+    methods_for(region, &configured_list)
+      .into_iter()
+      .filter(|m| pricing.quote(m, region).is_ok())
+      .collect()
+  };
   let mut chosen = use_signal(|| None::<String>);
   // 用户选过且仍在本地区列表里就用它，否则用列表第一个（切换地区后自动换）。
   let provider = chosen().filter(|p| methods.contains(p)).or_else(|| methods.first().cloned());
@@ -111,9 +122,6 @@ fn PurchaseForm(item: Item, pricing: Pricing) -> Element {
   let mut qr = use_signal(String::new);
   let mut out_trade_no = use_signal(String::new);
   let mut qr_provider = use_signal(String::new);
-
-  // 课程付款后刷新页面解锁；打赏没有要解锁的，停在感谢页。
-  let is_tip = matches!(item, Item::Tip { .. });
 
   // 扫码后自动轮询订单状态（每 3s 查一次，最多 100 次 ≈ 5 分钟；
   // 弹窗关闭导致组件卸载时，Dioxus 自动取消绑定的异步任务）。
@@ -300,7 +308,13 @@ pub fn TipJar(source: String, signed_in: bool, on_sign_in: EventHandler<()>) -> 
   let lang = current_lang();
   let mut open = use_signal(|| false);
   let configured = use_resource(|| async move { payment_providers().await.unwrap_or_default() });
-  let configured_list = configured.read().clone().unwrap_or_default();
+  let configured_list: Vec<String> = configured
+    .read()
+    .clone()
+    .unwrap_or_default()
+    .into_iter()
+    .filter(|p| ProductKind::Tip.allows_provider(p))
+    .collect();
   if configured_list.is_empty() {
     return rsx! {};
   }
@@ -343,7 +357,7 @@ pub fn TipJar(source: String, signed_in: bool, on_sign_in: EventHandler<()>) -> 
 fn TipForm(source: String, configured: Vec<String>) -> Element {
   let lang = current_lang();
   let region = use_region();
-  let methods = methods_for(region, &configured);
+  let methods = methods_for_tip(region, &configured);
   let first_provider = methods.first().cloned();
   // 默认选中第二档（¥5 / $2），兼顾低门槛与常见打赏金额。
   let mut tier = use_signal(|| 1u32);

@@ -299,6 +299,7 @@ impl PaymentProvider for AlipayProvider {
           provider: "alipay".to_string(),
           out_trade_no,
           amount_cents: -1,
+          currency: Some("CNY".to_string()),
           status: "TRADE_NOT_EXIST".to_string(),
           txn_id: None,
         });
@@ -318,6 +319,7 @@ impl PaymentProvider for AlipayProvider {
       provider: "alipay".to_string(),
       out_trade_no,
       amount_cents: node["total_amount"].as_str().and_then(yuan_to_cents).unwrap_or(-1),
+      currency: Some("CNY".to_string()),
       status,
       txn_id: node["trade_no"].as_str().map(|s| s.to_string()),
     })
@@ -394,6 +396,7 @@ impl PaymentProvider for AlipayProvider {
       provider: "alipay".to_string(),
       out_trade_no,
       amount_cents,
+      currency: Some("CNY".to_string()),
       status,
       txn_id: params.get("trade_no").cloned(),
     })
@@ -490,6 +493,7 @@ mod tests {
       scene: "page".into(),
       client_ip: None,
       return_path: "/blog/welcome".into(),
+      provider_product_id: None,
     };
     // page / wap → 签名直跳；付款后回到下单页。
     match p.build_order(&req) {
@@ -530,6 +534,7 @@ mod tests {
       scene: "qr".into(),
       client_ip: None,
       return_path: String::new(),
+      provider_product_id: None,
     };
     let ok =
       r#"{"alipay_trade_precreate_response":{"code":"10000","qr_code":"https://qr.alipay.com/x"}}"#;

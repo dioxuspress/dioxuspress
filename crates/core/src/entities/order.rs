@@ -19,7 +19,7 @@ pub struct Model {
   pub product_kind: String,
   /// 课程：课程 slug；打赏：打赏发生的页面路径（`/blog/<slug>`、`/podcast`）。
   pub product_ref: String,
-  /// alipay | wechat | stripe
+  /// alipay | wechat | stripe | creem
   pub provider: String,
   /// native | h5 | page | wap | qr
   pub scene: String,

@@ -290,8 +290,7 @@ trait 边界 = 未来 WASM ABI 边界，两路线不冲突。若把 Provider 下
 - 其他事件确认收到，不发货。
 - 验签失败回 400；处理失败回 500，让 Stripe 重试。
 
-**DI7 流水线不加币种核验。** Session 由服务端用订单的币种创建，回调经我方 webhook secret 验签，币种不可能与订单不同。
-重估条件：新增网关（可能由客户端或第三方创建支付会话）——`find crates/modules/payment/src -maxdepth 1 -name '*.rs' -exec basename {} \; | grep -vxE '(lib|crypto|host|pipeline|reconcile|alipay|wechat|stripe)\.rs'` 有输出。
+**DI7 流水线币种核验（已在 §16 新增 Creem 时触发并落地）。** `PaymentEvent` 新增可选 `currency: Option<String>`，`pipeline::decide` 在事件与订单快照均带币种时执行大小写不敏感严格比对，不一致返回 `RejectCurrencyMismatch`（`currency mismatch`）拒绝发货；`creem` 回调要求 `order.currency` 非空。
 
 **DI8 API 版本固定。** 请求头带 `Stripe-Version: 2024-06-20`，响应结构不随账户默认版本漂移。
 
@@ -319,3 +318,11 @@ Webhook 地址：`{PAY_NOTIFY_BASE}/api/pay/stripe/notify`，订阅上面两个�
 4. **I4 界面**：时区判断地区；按地区显示价格（课程详情、付费墙、首页课程卡）和支付方式；可手动切换；我的订单按币种显示金额。
 5. **I5 支付界面 i18n**：购买弹窗与我的订单接入中英文（阶段 O 写下的重估条件已触发）。
 6. **I6 端到端验证**：用 Stripe 测试模式（`sk_test_` + `stripe listen`）走完下单、支付、回调发货、对账、退款。**需要作者提供测试密钥**，未提供前保持未完成。
+
+## 16. Merchant of Record：Creem 集成（`feature = "creem"`）
+
+- **定位与合规边界**：Creem 作为全球 Merchant of Record 自动代收代缴海外 VAT/GST 并开票，仅面向带明确数字交付物的**付费课程**开放（`ProductKind::Tip.allows_provider("creem") == false`，不在 `TipJar` 纯打赏入口暴露，服务端 `create_tip_order` 硬拒绝）。
+- **下单**：`POST {CREEM_API_BASE}/v1/checkouts`（`creem_test_*` 密钥自动路由至 `https://test-api.creem.io`，其余默认 `https://api.creem.io`），请求头 `x-api-key` + `Content-Type: application/json`。商品 ID 优先取课程 `course.yaml` 的 `creem_product_id`（使用该产品预设定价），缺失时回退 `CREEM_DEFAULT_PRODUCT_ID` 并携带 `custom_price`（100..=99,999,999 美分）。`request_id` 与 `metadata.out_trade_no` 均写入我方订单号。
+- **Webhook 与税费口径**：路由 `POST /api/pay/creem/notify`（命中 `/api/pay/*/notify` CSRF 豁免）。读取原始 body 字节与 `creem-signature` 头做常数时间 `HMAC-SHA256` 验签。仅 `eventType == "checkout.completed"` 且 `object.order.status == "paid"` 进入统一原子流水线；因 MoR 会在 `order.amount_paid` 叠加 VAT，核验金额取 `object.order.amount` 并强制核验 `object.order.currency`（DI7），`orders.provider_txn` 存 `object.order.id`（`ord_...`）。
+- **退款与拒付**：`refund.created`（仅全额退款：`refund_amount >= transaction.amount_paid`，部分退款不撤权）与 `dispute.created` 通过 `object.order.id` 复用 `provider_reversal` → `mark_refunded` 自动将订单置为 `refunded` 并撤销 `source=purchase` 课程权益。
+- **对账与主动退款（当前版本不做）**：`build_query` / `build_refund` 保持 trait 默认 `PayError::Unsupported`，对账循环安全跳过不误关单，退款由 Creem Dashboard 触发 `refund.created` 异步回推。重估条件：生产出现 `orders` 表中 `provider='creem'` 超 2h 漏回调实证样本时，建单落库 `checkout_id` 并补 `GET /v1/checkouts`。

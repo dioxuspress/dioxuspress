@@ -213,6 +213,7 @@ mod tests {
     assert!(validate_csrf_request(&Method::POST, "/api/pay/alipay/notify", &alipay_h).is_ok());
     assert!(validate_csrf_request(&Method::POST, "/api/pay/wechat/notify", &alipay_h).is_ok());
     assert!(validate_csrf_request(&Method::POST, "/api/pay/stripe/notify", &alipay_h).is_ok());
+    assert!(validate_csrf_request(&Method::POST, "/api/pay/creem/notify", &alipay_h).is_ok());
   }
 
   #[test]
