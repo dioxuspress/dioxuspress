@@ -74,6 +74,9 @@ pub struct OrderRequest {
   /// 付款后（支付宝同步返回）/ 取消时（Stripe）回到的站内路径，如 `/course/rust-basics`。
   #[serde(default)]
   pub return_path: String,
+  /// 可选的网关侧商品目录 ID（如 Creem `product_id`，缺省时由 Provider 回退全局配置）。
+  #[serde(default)]
+  pub provider_product_id: Option<String>,
 }
 
 /// 需要宿主发出的网关 HTTP 请求（Provider 只构造，不发送）。
@@ -166,11 +169,14 @@ impl RefundResult {
 /// 中立支付事件（回调 / 查询响应统一形态）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaymentEvent {
-  /// 网关标识：`alipay` | `wechat`。
+  /// 网关标识：`alipay` | `wechat` | `stripe` | `creem`。
   pub provider: String,
   pub out_trade_no: String,
   /// 网关侧回报金额（分）；解析失败 / 缺失时为负值，流水线金额核验必拒。
   pub amount_cents: i64,
+  /// 网关侧回报币种（ISO-4217 大写，如 `CNY` / `USD`）；非空时流水线与订单快照严格核验（DI7）。
+  #[serde(default)]
+  pub currency: Option<String>,
   /// 规范化状态：成功一律 [`EVENT_STATUS_SUCCESS`]，其余保留原始状态串。
   pub status: String,
   /// 网关流水号。
@@ -258,6 +264,9 @@ pub mod wechat;
 #[cfg(all(feature = "server", feature = "stripe"))]
 pub mod stripe;
 
+#[cfg(all(feature = "server", feature = "creem"))]
+pub mod creem;
+
 #[cfg(feature = "server")]
 pub mod pipeline;
 
@@ -290,6 +299,7 @@ mod tests {
           provider: "dummy".into(),
           out_trade_no: p.get("out_trade_no").cloned().unwrap_or_default(),
           amount_cents: 100,
+          currency: Some("CNY".into()),
           status: EVENT_STATUS_SUCCESS.into(),
           txn_id: None,
         }),
@@ -330,6 +340,7 @@ mod tests {
       provider: "dummy".into(),
       out_trade_no: "RIE1".into(),
       amount_cents: 9900,
+      currency: Some("CNY".into()),
       status: EVENT_STATUS_SUCCESS.into(),
       txn_id: Some("t1".into()),
     };

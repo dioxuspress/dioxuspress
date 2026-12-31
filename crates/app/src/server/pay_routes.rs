@@ -63,6 +63,21 @@ pub fn mount(router: Router) -> Router {
           .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
       }),
     )
+    // §16：Creem webhook（JSON）。HMAC-SHA256 验签需要原始 body。
+    .route(
+      "/api/pay/creem/notify",
+      post(|headers: HeaderMap, body: axum::body::Bytes| async move {
+        let signature = headers
+          .get("creem-signature")
+          .and_then(|v| v.to_str().ok())
+          .unwrap_or_default()
+          .to_string();
+        let body_str = String::from_utf8_lossy(&body).to_string();
+        let code = module_course::server::handle_creem_notify(signature, body_str).await;
+        axum::http::StatusCode::from_u16(code)
+          .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
+      }),
+    )
 }
 
 #[cfg(all(test, feature = "payments"))]
@@ -93,5 +108,22 @@ mod tests {
       "unexpected json body: {body}"
     );
     assert!(body.len() > r#"{"code":"FAIL","message":""}"#.len());
+  }
+
+  #[tokio::test]
+  async fn creem_notify_route_is_mounted_and_rejects_unconfigured_or_bad_sig() {
+    let app = mount(Router::new());
+    let req = Request::post("/api/pay/creem/notify")
+      .header(header::CONTENT_TYPE, "application/json")
+      .header("creem-signature", "deadbeef")
+      .body(Body::from("{}"))
+      .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    // 500 when CREEM_* not configured, or 400 if configured with bad signature — never 404/200
+    assert!(
+      matches!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR | StatusCode::BAD_REQUEST),
+      "expected 500 or 400, got {}",
+      resp.status()
+    );
   }
 }

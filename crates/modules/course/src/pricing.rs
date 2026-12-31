@@ -88,7 +88,11 @@ impl Pricing {
     }
   }
 
-  /// 下单报价（DI3）：支付宝 / 微信只收人民币；Stripe 收该地区的标价。
+  /// 下单报价（DI3 / §16）：
+  /// - 支付宝 / 微信：只收人民币；
+  /// - Stripe：收该地区标价；
+  /// - Creem：作为国际 MoR 只走 USD（优先 `price_usd`，其次主币种为 USD 时用 `price`）。
+  ///
   /// 错误是 i18n key（`pay.err.*`）。
   pub fn quote(&self, provider: &str, region: Region) -> Result<Price, &'static str> {
     match provider {
@@ -97,17 +101,27 @@ impl Pricing {
       }
       "alipay" | "wechat" => Err("pay.err.no_cny"),
       "stripe" => Ok(self.list_price(region)),
+      "creem" => {
+        if let Some(usd) = self.price_usd {
+          Ok(Price { amount: usd, currency: "USD".to_string() })
+        } else if self.currency.eq_ignore_ascii_case("USD") {
+          Ok(Price { amount: self.price, currency: "USD".to_string() })
+        } else {
+          Err("pay.err.no_usd")
+        }
+      }
       _ => Err("pay.err.bad_request"),
     }
   }
 }
 
-/// 该地区给出的支付方式（按展示顺序），只保留服务端已配置的网关（DI4）。
-/// 海外未配置 Stripe 时回退展示已配置的国内网关（人民币结算），避免单微信/支付宝站点海外访客无路可付。
+/// 该地区给出的支付方式（按展示顺序），只保留服务端已配置的网关（DI4 / §16）。
+/// 海外未配置国际网关（Stripe / Creem）时回退展示已配置的国内网关（人民币结算），
+/// 避免单微信/支付宝站点海外访客无路可付。
 pub fn methods_for(region: Region, configured: &[String]) -> Vec<String> {
   let order: &[&str] = match region {
-    Region::Mainland => &["alipay", "wechat", "stripe"],
-    Region::Overseas => &["stripe"],
+    Region::Mainland => &["alipay", "wechat", "stripe", "creem"],
+    Region::Overseas => &["stripe", "creem"],
   };
   let matched: Vec<String> =
     order.iter().filter(|m| configured.iter().any(|c| c == *m)).map(|m| m.to_string()).collect();
@@ -121,12 +135,25 @@ pub fn methods_for(region: Region, configured: &[String]) -> Vec<String> {
     .collect()
 }
 
+/// 该支付渠道是否允许无具体数字交付物的纯打赏（Creem 作为 MoR 不允许无交付纯打赏）。
+pub fn provider_allows_tip(provider: &str) -> bool {
+  provider != "creem"
+}
+
+/// 打赏卡片可用的支付方式：严格过滤掉不支持无交付纯打赏的渠道（如 Creem MoR 合规边界）。
+pub fn methods_for_tip(region: Region, configured: &[String]) -> Vec<String> {
+  let allowed: Vec<String> =
+    configured.iter().filter(|p| provider_allows_tip(p)).cloned().collect();
+  methods_for(region, &allowed)
+}
+
 /// 支付渠道名的 i18n key。
 pub fn channel_key(provider: &str) -> &'static str {
   match provider {
     "alipay" => "pay.channel.alipay",
     "wechat" => "pay.channel.wechat",
     "stripe" => "pay.channel.stripe",
+    "creem" => "pay.channel.creem",
     _ => "pay.channel.other",
   }
 }
@@ -231,16 +258,37 @@ mod tests {
     let usd_course = Pricing { price: 1500, currency: "USD".into(), price_usd: None };
     assert!(usd_course.quote("alipay", Region::Mainland).is_err());
     assert_eq!(usd_course.quote("stripe", Region::Mainland), Ok(price(1500, "USD")));
+    assert_eq!(usd_course.quote("creem", Region::Mainland), Ok(price(1500, "USD")));
+    assert_eq!(usd_course.quote("creem", Region::Overseas), Ok(price(1500, "USD")));
+  }
+
+  #[test]
+  fn creem_quote_requires_usd_price() {
+    let with_usd = pricing(Some(1499));
+    let cny_only = pricing(None);
+    assert_eq!(with_usd.quote("creem", Region::Mainland), Ok(price(1499, "USD")));
+    assert_eq!(with_usd.quote("creem", Region::Overseas), Ok(price(1499, "USD")));
+    assert_eq!(cny_only.quote("creem", Region::Mainland), Err("pay.err.no_usd"));
+    assert_eq!(cny_only.quote("creem", Region::Overseas), Err("pay.err.no_usd"));
   }
 
   #[test]
   fn methods_follow_region_and_configuration() {
-    let all: Vec<String> = ["stripe", "wechat", "alipay"].iter().map(|s| s.to_string()).collect();
-    assert_eq!(methods_for(Region::Mainland, &all), ["alipay", "wechat", "stripe"]);
-    assert_eq!(methods_for(Region::Overseas, &all), ["stripe"]);
+    let all: Vec<String> =
+      ["creem", "stripe", "wechat", "alipay"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(methods_for(Region::Mainland, &all), ["alipay", "wechat", "stripe", "creem"]);
+    assert_eq!(methods_for(Region::Overseas, &all), ["stripe", "creem"]);
+    // TipJar strictly excludes Creem (no deliverable-free pure tips)
+    assert_eq!(methods_for_tip(Region::Mainland, &all), ["alipay", "wechat", "stripe"]);
+    assert_eq!(methods_for_tip(Region::Overseas, &all), ["stripe"]);
+    let creem_only = vec!["creem".to_string()];
+    assert_eq!(methods_for(Region::Mainland, &creem_only), ["creem"]);
+    assert_eq!(methods_for(Region::Overseas, &creem_only), ["creem"]);
+    assert!(methods_for_tip(Region::Mainland, &creem_only).is_empty());
+    assert!(methods_for_tip(Region::Overseas, &creem_only).is_empty());
     let domestic = vec!["alipay".to_string(), "wechat".to_string()];
     assert_eq!(methods_for(Region::Mainland, &domestic), ["alipay", "wechat"]);
-    // 海外且没配 Stripe：回退展示已配置的国内网关，避免单微信/支付宝站点海外访客无可用方式
+    // 海外且没配国际网关：回退展示已配置的国内网关，避免单微信/支付宝站点海外访客无可用方式
     assert_eq!(methods_for(Region::Overseas, &domestic), ["alipay", "wechat"]);
     let wechat_only = vec!["wechat".to_string()];
     assert_eq!(methods_for(Region::Mainland, &wechat_only), ["wechat"]);

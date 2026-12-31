@@ -146,6 +146,7 @@ mod tests {
       provider: "alipay".into(),
       out_trade_no: "RIE1".into(),
       amount_cents: amount,
+      currency: Some("CNY".into()),
       status: status.into(),
       txn_id: Some("txn-1".into()),
     }

@@ -274,6 +274,7 @@ impl PaymentProvider for WechatProvider {
           provider: "wechat".to_string(),
           out_trade_no: String::new(),
           amount_cents: -1,
+          currency: Some("CNY".to_string()),
           status: code.to_string(),
           txn_id: None,
         });
@@ -332,6 +333,11 @@ impl PaymentProvider for WechatProvider {
       provider: "wechat".to_string(),
       out_trade_no,
       amount_cents: tx["amount"]["total"].as_i64().unwrap_or(-1),
+      currency: tx["amount"]["currency"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_uppercase())
+        .or_else(|| Some("CNY".to_string())),
       status,
       txn_id: tx["transaction_id"].as_str().map(|s| s.to_string()),
     })
@@ -407,6 +413,7 @@ mod tests {
       scene: "native".into(),
       client_ip: None,
       return_path: String::new(),
+      provider_product_id: None,
     };
     match p.build_order(&req) {
       Ok(OrderCall::Http(pr)) => {
@@ -442,6 +449,7 @@ mod tests {
       scene: "native".into(),
       client_ip: None,
       return_path: String::new(),
+      provider_product_id: None,
     };
     assert_eq!(
       p.parse_order_response(&req, r#"{"code_url":"weixin://wxpay/x"}"#).unwrap(),
@@ -563,6 +571,7 @@ mod tests {
       scene: "native".into(),
       client_ip: None,
       return_path: String::new(),
+      provider_product_id: None,
     };
     let OrderCall::Http(pr) = p.build_order(&req).unwrap() else {
       panic!("expected http native order");

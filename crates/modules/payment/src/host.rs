@@ -17,6 +17,7 @@ fn gateway_label(name: &str) -> &str {
     "alipay" => "支付宝",
     "wechat" => "微信支付",
     "stripe" => "Stripe",
+    "creem" => "Creem",
     other => other,
   }
 }
@@ -106,13 +107,17 @@ pub fn from_env(name: &str) -> Result<Box<dyn PaymentProvider + Send + Sync>, Pa
     "stripe" => crate::stripe::StripeProvider::from_env()
       .map(|p| Box::new(p) as Box<dyn PaymentProvider + Send + Sync>)
       .map_err(|_| unconfigured("STRIPE")),
+    #[cfg(feature = "creem")]
+    "creem" => crate::creem::CreemProvider::from_env()
+      .map(|p| Box::new(p) as Box<dyn PaymentProvider + Send + Sync>)
+      .map_err(|_| unconfigured("CREEM")),
     other => Err(PayError::Unsupported(format!("不支持的支付方式: {other}"))),
   }
 }
 
 /// 服务端已配置的网关（界面只列这些，DI4）。
 pub fn configured() -> Vec<String> {
-  ["alipay", "wechat", "stripe"]
+  ["alipay", "wechat", "stripe", "creem"]
     .into_iter()
     .filter(|name| from_env(name).is_ok())
     .map(String::from)
@@ -160,6 +165,8 @@ pub fn config_status() -> Vec<(&'static str, ConfigStatus)> {
     ("wechat", || crate::wechat::config().is_some(), crate::wechat::REQUIRED_ENV),
     #[cfg(feature = "stripe")]
     ("stripe", || crate::stripe::config().is_some(), crate::stripe::REQUIRED_ENV),
+    #[cfg(feature = "creem")]
+    ("creem", || crate::creem::config().is_some(), crate::creem::REQUIRED_ENV),
   ];
   let is_set = |v: &str| crate::crypto::env_nonempty(v).is_some();
   gateways
@@ -210,7 +217,7 @@ mod tests {
   }
 
   /// 自检列表必须和 `config()` 实际读的变量一致，否则会报错缺项或漏报。
-  #[cfg(all(feature = "alipay", feature = "wechat", feature = "stripe"))]
+  #[cfg(all(feature = "alipay", feature = "wechat", feature = "stripe", feature = "creem"))]
   #[test]
   fn required_env_matches_config_readers() {
     fn read_by_config(src: &str) -> Vec<&str> {
@@ -220,13 +227,14 @@ mod tests {
         .split("env_nonempty(\"")
         .skip(1)
         .filter_map(|s| s.split('"').next())
-        .filter(|v| *v != "ALIPAY_GATEWAY") // 有默认值
+        .filter(|v| !matches!(*v, "ALIPAY_GATEWAY" | "CREEM_API_BASE" | "CREEM_DEFAULT_PRODUCT_ID"))
         .collect()
     }
-    let cases: [(&str, &[&str]); 3] = [
+    let cases: [(&str, &[&str]); 4] = [
       (include_str!("alipay.rs"), crate::alipay::REQUIRED_ENV),
       (include_str!("wechat.rs"), crate::wechat::REQUIRED_ENV),
       (include_str!("stripe.rs"), crate::stripe::REQUIRED_ENV),
+      (include_str!("creem.rs"), crate::creem::REQUIRED_ENV),
     ];
     for (src, required) in cases {
       let mut read = read_by_config(src);
@@ -242,6 +250,8 @@ mod tests {
   fn unknown_gateway_is_unsupported() {
     assert!(matches!(from_env("paypal"), Err(PayError::Unsupported(_))));
     // 不读写环境变量（并行测试共享进程环境）；只确认列表不超出已知网关
-    assert!(configured().iter().all(|n| ["alipay", "wechat", "stripe"].contains(&n.as_str())));
+    assert!(configured()
+      .iter()
+      .all(|n| ["alipay", "wechat", "stripe", "creem"].contains(&n.as_str())));
   }
 }

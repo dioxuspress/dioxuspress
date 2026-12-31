@@ -162,6 +162,9 @@ pub struct Course {
   /// 海外价格（美分，阶段 I）；未设时海外也按 `price` 收。
   #[serde(default)]
   pub price_usd: Option<i64>,
+  /// 可选的 Creem 产品 ID（§16）；未设时 Creem 渠道回退 `CREEM_DEFAULT_PRODUCT_ID`。
+  #[serde(default)]
+  pub creem_product_id: Option<String>,
   pub chapters: Vec<Chapter>,
 }
 
@@ -314,6 +317,8 @@ struct CourseMeta {
   currency: Option<String>,
   #[serde(default)]
   price_usd: Option<i64>,
+  #[serde(default)]
+  creem_product_id: Option<String>,
 }
 
 #[allow(dead_code)]
@@ -1041,6 +1046,7 @@ pub fn read_course_in(root: &Path, course_slug: &str) -> Option<Course> {
     price: meta.price.unwrap_or(0),
     currency: meta.currency.clone().unwrap_or_else(default_currency),
     price_usd: meta.price_usd,
+    creem_product_id: meta.creem_product_id.clone(),
     chapters,
   })
 }
@@ -2213,6 +2219,7 @@ struct Checkout {
   provider: String,
   scene: String,
   return_path: String,
+  provider_product_id: Option<String>,
 }
 
 /// server-only：建 pending 订单，再经 PaymentProvider + host 执行器生成支付凭据（PM4）。
@@ -2255,6 +2262,7 @@ async fn start_payment(
     // （None → provider 内缺省 0.0.0.0，同旧实现）。
     client_ip: None,
     return_path: c.return_path,
+    provider_product_id: c.provider_product_id,
   };
   let action = host::execute_order(gateway, &pay_req).await.map_err(pay_err)?;
   // kind 标签保持旧协议：二维码 → qrcode；微信 h5 → h5；其余跳转 → redirect。
@@ -2311,6 +2319,7 @@ pub async fn create_order(
       price,
       provider,
       scene,
+      provider_product_id: course.creem_product_id,
     };
     start_payment(&db, gateway.as_ref(), checkout).await
   }
@@ -2338,7 +2347,9 @@ pub async fn create_tip_order(
     let (user, region) = checkout_preamble(&scene, &region).await?;
     let pricing = crate::product::tip_pricing(tier as usize)
       .ok_or_else(|| ServerFnError::new("pay.err.bad_request".to_string()))?;
-    if !crate::product::is_tip_source(&source) {
+    if !crate::product::is_tip_source(&source)
+      || !crate::product::ProductKind::Tip.allows_provider(&provider)
+    {
       return Err(ServerFnError::new("pay.err.bad_request".to_string()));
     }
     let price =
@@ -2359,6 +2370,7 @@ pub async fn create_tip_order(
       price,
       provider,
       scene,
+      provider_product_id: None,
     };
     start_payment(&db, gateway.as_ref(), checkout).await
   }
@@ -2704,7 +2716,7 @@ pub async fn handle_stripe_notify(signature: String, body: String) -> u16 {
   );
   // H2：在 Stripe 后台全额退款或买家拒付 → 订单 refunded、撤销购买权益。
   if let Some(intent) = module_payment::stripe::reversed_payment_intent(&event) {
-    return stripe_reversal(&intent, kind).await;
+    return provider_reversal("stripe", &intent, kind).await;
   }
   // 其他事件（订阅了但不处理的）确认收到，免得 Stripe 重试。
   if !kind.starts_with("checkout.session.") {
@@ -2732,44 +2744,112 @@ pub async fn handle_stripe_notify(signature: String, body: String) -> u16 {
   }
 }
 
-/// H2：按 PaymentIntent 找 Stripe 订单并标记退款。找不到订单（非本站付款）也
-/// 确认收到；只有数据库出错返回 500 让 Stripe 重试。
+/// 处理 Creem webhook（由 app 的 Axum 路由 `/api/pay/creem/notify` 调用；§16）。
+///
+/// 入参：`creem-signature` 头 + 原始 body（HMAC-SHA256 验签需逐字节一致）。
+/// 流程：验签（宿主侧）→ 全额退款 / 拒付走 `provider_reversal` → 仅 `checkout.completed`
+/// 进 `parse_notify` + 统一原子流水线（含金额/渠道/币种核验与幂等发货）。
+/// 返回 HTTP 状态：200 确认；验签/报文非法 400；配置/DB 异常 500（触发 Creem 重试）。
 #[cfg(all(feature = "server", feature = "payments"))]
-async fn stripe_reversal(intent: &str, kind: &str) -> u16 {
+pub async fn handle_creem_notify(signature: String, body: String) -> u16 {
+  use module_payment::{NotifyPayload, PaymentProvider};
+
+  let provider = match module_payment::creem::CreemProvider::from_env() {
+    Ok(p) => p,
+    Err(e) => {
+      tracing::error!(target: "pay_audit", error = %e, "creem notify: provider not configured");
+      return 500;
+    }
+  };
+  if !module_payment::creem::verify_notify(provider.config(), &signature, &body) {
+    tracing::warn!(target: "pay_audit", "creem notify: signature verify failed");
+    return 400;
+  }
+  let event = match serde_json::from_str::<serde_json::Value>(&body) {
+    Ok(v) => v,
+    Err(e) => {
+      tracing::warn!(target: "pay_audit", error = %e, "creem notify: bad body");
+      return 400;
+    }
+  };
+  let kind = event["eventType"].as_str().unwrap_or("");
+  tracing::info!(
+    target: "pay_audit",
+    provider = "creem",
+    event_type = %kind,
+    out_trade_no = %event["object"]["request_id"].as_str().unwrap_or(""),
+    order_id = %event["object"]["order"]["id"].as_str().unwrap_or(""),
+    amount = event["object"]["order"]["amount"].as_i64().unwrap_or(-1),
+    currency = %event["object"]["order"]["currency"].as_str().unwrap_or(""),
+    "notify received"
+  );
+  if let Some(order_id) = module_payment::creem::reversed_order_id(&event) {
+    return provider_reversal("creem", &order_id, kind).await;
+  }
+  if kind != "checkout.completed" {
+    return 200;
+  }
+  let event = match provider.parse_notify(&NotifyPayload::Json(event)) {
+    Ok(e) => e,
+    Err(e) => {
+      tracing::warn!(target: "pay_audit", error = %e, "creem notify: parse failed");
+      return 400;
+    }
+  };
+  let db = match open_db().await {
+    Ok(db) => db,
+    Err(e) => {
+      tracing::error!(target: "pay_audit", error = %e, "creem notify: database unavailable");
+      return 500;
+    }
+  };
+  let outcome = process_payment_atomically(&db, &event).await;
+  if outcome.is_ok() {
+    200
+  } else {
+    500
+  }
+}
+
+/// H2 / §16：按 `(provider, provider_txn)` 找网关订单并标记退款 + 撤销购买权益。
+/// 找不到订单（非本站订单或外链静态直购）也确认收到；只有数据库出错返回 500 让网关重试。
+#[cfg(all(feature = "server", feature = "payments"))]
+async fn provider_reversal(provider: &str, txn_id: &str, kind: &str) -> u16 {
   use app_core::entities::order;
   use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
   let db = match open_db().await {
     Ok(db) => db,
     Err(e) => {
-      tracing::error!(target: "pay_audit", error = %e, event_type = %kind, "stripe reversal: database unavailable");
+      tracing::error!(target: "pay_audit", provider, error = %e, event_type = %kind, "reversal: database unavailable");
       return 500;
     }
   };
   let row = match order::Entity::find()
-    .filter(order::Column::Provider.eq("stripe"))
-    .filter(order::Column::ProviderTxn.eq(intent))
+    .filter(order::Column::Provider.eq(provider))
+    .filter(order::Column::ProviderTxn.eq(txn_id))
     .one(&db)
     .await
   {
     Ok(Some(row)) => row,
     Ok(None) => {
-      tracing::warn!(target: "pay_audit", event_type = %kind, "stripe reversal: no order for payment intent");
+      tracing::warn!(target: "pay_audit", provider, event_type = %kind, "reversal: no order for provider_txn");
       return 200;
     }
     Err(e) => {
-      tracing::error!(target: "pay_audit", error = %e, event_type = %kind, "stripe reversal: order lookup failed");
+      tracing::error!(target: "pay_audit", provider, error = %e, event_type = %kind, "reversal: order lookup failed");
       return 500;
     }
   };
   if row.status != "paid" {
-    // 我方管理员退款也会收到 charge.refunded，此时订单已是 refunded。
+    // 我方管理员退款或重复 webhook 时订单已是 refunded。
     return 200;
   }
   match mark_refunded(&db, &row).await {
     Ok(revoked) => {
       tracing::warn!(
         target: "pay_audit",
-        "stripe {}: {} order {} refunded{}",
+        "{} {}: {} order {} refunded{}",
+        provider,
         kind,
         row.product_kind,
         row.out_trade_no,
@@ -2780,9 +2860,10 @@ async fn stripe_reversal(intent: &str, kind: &str) -> u16 {
     Err(e) => {
       tracing::error!(
         target: "pay_audit",
+        provider,
         error = %e,
         out_trade_no = %row.out_trade_no,
-        "stripe {kind}: marking order refunded failed"
+        "{provider} {kind}: marking order refunded failed"
       );
       500
     }
@@ -2839,8 +2920,8 @@ pub async fn reconcile_pending_orders_once() -> (u32, u32) {
     };
     let event = match event {
       Ok(ev) => ev,
-      // 网关未配置：静默跳过（本地 / 未接网关部署的常态）。
-      Err(PayError::Unconfigured(_)) => continue,
+      // 网关未配置或该网关不支持主动查单（如 Creem）：静默跳过（fail-safe，不误关）。
+      Err(PayError::Unconfigured(_)) | Err(PayError::Unsupported(_)) => continue,
       Err(e) => {
         tracing::warn!(target: "pay_audit", "reconcile: query {} failed: {e}", order.out_trade_no);
         continue;
@@ -3697,6 +3778,7 @@ mod tests {
       price: 9950,
       currency: "CNY".into(),
       price_usd: Some(1499),
+      creem_product_id: None,
       chapters: vec![],
     }
   }
@@ -3724,6 +3806,7 @@ mod tests {
       price: 100,
       currency: default_currency(),
       price_usd: None,
+      creem_product_id: None,
       chapters: vec![Chapter {
         slug: "ch".into(),
         title: "Ch".into(),
@@ -3960,7 +4043,7 @@ mod tests {
     res.unwrap();
   }
 
-  /// 阶段 I：`price_usd` 从 course.yaml 读入，经 `pricing()` 给海外报价；未写时为 None。
+  /// 阶段 I / §16：`price_usd` 与 `creem_product_id` 从 course.yaml 读入；未写时为 None。
   #[test]
   fn test_course_reads_price_usd() {
     use crate::pricing::Region;
@@ -3971,15 +4054,19 @@ mod tests {
     let courses = tmp.path().join("assets/courses");
     write(
       &courses.join("usd/course.yaml"),
-      "title: U\naccess_tier: paid\nprice: 9900\nprice_usd: 1499\n",
+      "title: U\naccess_tier: paid\nprice: 9900\nprice_usd: 1499\ncreem_product_id: prod_course_u\n",
     );
     write(&courses.join("cny/course.yaml"), "title: C\naccess_tier: paid\nprice: 9900\n");
     let (usd, cny) = (read_course("usd"), read_course("cny"));
     std::env::set_current_dir(cwd).unwrap();
-    let usd = usd.unwrap().pricing();
-    assert_eq!(usd.price_usd, Some(1499));
-    assert_eq!(usd.list_price(Region::Overseas).label(), "$14.99");
-    assert_eq!(cny.unwrap().pricing().price_usd, None);
+    let usd_course = usd.unwrap();
+    assert_eq!(usd_course.creem_product_id.as_deref(), Some("prod_course_u"));
+    let usd_pricing = usd_course.pricing();
+    assert_eq!(usd_pricing.price_usd, Some(1499));
+    assert_eq!(usd_pricing.list_price(Region::Overseas).label(), "$14.99");
+    let cny_course = cny.unwrap();
+    assert_eq!(cny_course.creem_product_id, None);
+    assert_eq!(cny_course.pricing().price_usd, None);
   }
 
   #[test]

@@ -25,7 +25,7 @@ use crate::PaymentEvent;
 #[derive(Debug, Clone, PartialEq)]
 pub struct OrderSnapshot {
   pub user_id: i32,
-  /// 下单时记录的支付渠道（`alipay` | `wechat` | `stripe`），回调核验必须一致。
+  /// 下单时记录的支付渠道（`alipay` | `wechat` | `stripe` | `creem`），回调核验必须一致。
   pub provider: String,
   /// 下单时记录的币种（`CNY` | `USD`）。
   pub currency: String,
@@ -214,6 +214,8 @@ pub enum NotifyDecision {
   AckNotSuccess,
   /// [M6] 回调渠道与订单记录的支付渠道不一致：拒绝（防跨渠道/跨币种串单）。
   RejectProviderMismatch,
+  /// [DI7] 回调币种与订单记录的币种不一致：拒绝（防跨币种低价串单）。
+  RejectCurrencyMismatch,
   /// 网关回报金额与订单快照不符：拒绝（触发网关重试 + 人工排查）。
   RejectAmountMismatch,
   /// 订单已 paid：幂等快路径，直接确认。
@@ -231,6 +233,11 @@ pub fn decide(event: &PaymentEvent, snapshot: &OrderSnapshot) -> NotifyDecision 
   }
   if !snapshot.provider.is_empty() && event.provider != snapshot.provider {
     return NotifyDecision::RejectProviderMismatch;
+  }
+  if let Some(ev_currency) = event.currency.as_deref().filter(|s| !s.is_empty()) {
+    if !snapshot.currency.is_empty() && !ev_currency.eq_ignore_ascii_case(&snapshot.currency) {
+      return NotifyDecision::RejectCurrencyMismatch;
+    }
   }
   if event.amount_cents != snapshot.amount_cents {
     return NotifyDecision::RejectAmountMismatch;
@@ -300,6 +307,17 @@ where
       );
       return NotifyOutcome::Failed("provider mismatch");
     }
+    NotifyDecision::RejectCurrencyMismatch => {
+      tracing::warn!(
+        target: "pay_audit",
+        event_provider = %provider,
+        event_currency = %event.currency.as_deref().unwrap_or(""),
+        order_currency = %snapshot.currency,
+        out_trade_no = %event.out_trade_no,
+        "notify: currency mismatch"
+      );
+      return NotifyOutcome::Failed("currency mismatch");
+    }
     NotifyDecision::RejectAmountMismatch => {
       // 3) 金额核验失败：留痕 + 拒绝。
       tracing::warn!(
@@ -345,6 +363,7 @@ mod tests {
       provider: "alipay".into(),
       out_trade_no: "RIE1".into(),
       amount_cents: amount,
+      currency: Some("CNY".into()),
       status: status.into(),
       txn_id: Some("txn-1".into()),
     }
@@ -537,5 +556,32 @@ mod tests {
     assert_eq!(outcome, NotifyOutcome::Failed("provider mismatch"));
     assert_eq!(delivered, 0);
     assert_eq!(store.claims.load(Ordering::SeqCst), 0);
+  }
+
+  /// [DI7] 跨币种回调（例如 USD 订单收到 EUR 或 CNY 回调）必须拒绝，且同币种大小写不敏感通过。
+  #[tokio::test]
+  async fn currency_mismatch_rejected_and_case_insensitive_match_passes() {
+    let mut snap = snapshot(1900, "pending");
+    snap.provider = "creem".into();
+    snap.currency = "USD".into();
+
+    let mut wrong_cur = event(1900, EVENT_STATUS_SUCCESS);
+    wrong_cur.provider = "creem".into();
+    wrong_cur.currency = Some("EUR".into());
+    assert_eq!(decide(&wrong_cur, &snap), NotifyDecision::RejectCurrencyMismatch);
+    let store = MockStore::new(Some(snap.clone()), Ok(1));
+    let (outcome, delivered) = run(&store, wrong_cur, true).await;
+    assert_eq!(outcome, NotifyOutcome::Failed("currency mismatch"));
+    assert_eq!(delivered, 0);
+    assert_eq!(store.claims.load(Ordering::SeqCst), 0);
+
+    let mut lower_usd = event(1900, EVENT_STATUS_SUCCESS);
+    lower_usd.provider = "creem".into();
+    lower_usd.currency = Some("usd".into());
+    assert_eq!(decide(&lower_usd, &snap), NotifyDecision::Claim);
+    let store_ok = MockStore::new(Some(snap), Ok(1));
+    let (ok_outcome, ok_delivered) = run(&store_ok, lower_usd, true).await;
+    assert_eq!(ok_outcome, NotifyOutcome::Ok);
+    assert_eq!(ok_delivered, 1);
   }
 }
