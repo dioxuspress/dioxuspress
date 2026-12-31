@@ -483,14 +483,15 @@ labels:
 
 ### 7.1 变量与回调地址
 
-变量清单与注释见 [`.env.example`](../.env.example) 支付段，细节见 [PAYMENT_SPEC.md](PAYMENT_SPEC.md) §8 / §15.3。
-三个网关共用 `PAY_NOTIFY_BASE`（公网 https 根地址，通常与 `BASE_URL` 相同）。
+变量清单与注释见 [`.env.example`](../.env.example) 支付段，细节见 [PAYMENT_SPEC.md](PAYMENT_SPEC.md) §8 / §15.3 / §16。
+各网关共用 `PAY_NOTIFY_BASE`（公网 https 根地址，通常与 `BASE_URL` 相同）。
 
 | 网关 | 变量 | 回调地址（填到网关后台） |
 | --- | --- | --- |
 | 支付宝 | `ALIPAY_APP_ID` `ALIPAY_APP_PRIVATE_KEY` `ALIPAY_PUBLIC_KEY`（可选 `ALIPAY_GATEWAY`） | 下单时自动带上 `{PAY_NOTIFY_BASE}/api/pay/alipay/notify`，无需后台配置 |
 | 微信支付 v3 | `WECHAT_MCHID` `WECHAT_APP_ID` `WECHAT_API_V3_KEY` `WECHAT_MCH_PRIVATE_KEY` `WECHAT_MCH_SERIAL_NO` `WECHAT_PLATFORM_PUBLIC_KEY` | 下单时自动带上 `{PAY_NOTIFY_BASE}/api/pay/wechat/notify` |
 | Stripe | `STRIPE_SECRET_KEY` `STRIPE_WEBHOOK_SECRET` | 在 Stripe 后台添加 webhook：`{PAY_NOTIFY_BASE}/api/pay/stripe/notify`（见 7.2） |
+| Creem (MoR) | `CREEM_API_KEY` `CREEM_WEBHOOK_SECRET`（可选 `CREEM_DEFAULT_PRODUCT_ID` `CREEM_API_BASE`） | 在 Creem 后台添加 webhook：`{PAY_NOTIFY_BASE}/api/pay/creem/notify`（订阅 `checkout.completed`、`refund.created`、`dispute.created`；仅面向带数字交付物的付费课程，不在 TipJar 纯打赏开放） |
 
 启动日志逐个网关报告状态，部署后先看这几行：
 

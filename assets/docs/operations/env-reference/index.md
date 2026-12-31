@@ -77,11 +77,12 @@ DioxusPress 严格遵循十二要素应用（12-Factor App）规范：**站点�
 
 ### 在线支付网关（需 `payments` 档位）
 
-共用回调根域名变量 `PAY_NOTIFY_BASE=https://your-domain.com`，三套通道可按需独立启用任意组合：
+共用回调根域名变量 `PAY_NOTIFY_BASE=https://your-domain.com`，四套通道可按需独立启用任意组合：
 
 - **支付宝当面付 / 电脑网站支付**：`ALIPAY_APP_ID`、`ALIPAY_APP_PRIVATE_KEY`、`ALIPAY_PUBLIC_KEY`、`ALIPAY_GATEWAY`（回调：`{PAY_NOTIFY_BASE}/api/pay/alipay/notify`）
 - **微信支付 v3（公钥模式）**：`WECHAT_MCHID`、`WECHAT_APP_ID`、`WECHAT_API_V3_KEY`（32 字节）、`WECHAT_MCH_PRIVATE_KEY`、`WECHAT_MCH_SERIAL_NO`、`WECHAT_PLATFORM_PUBLIC_KEY`（回调：`{PAY_NOTIFY_BASE}/api/pay/wechat/notify`）
 - **Stripe 国际支付**：`STRIPE_SECRET_KEY`、`STRIPE_WEBHOOK_SECRET`（回调：`{PAY_NOTIFY_BASE}/api/pay/stripe/notify`）
+- **Creem Merchant of Record（仅付费课程）**：`CREEM_API_KEY`、`CREEM_WEBHOOK_SECRET`，可选 `CREEM_DEFAULT_PRODUCT_ID`、`CREEM_API_BASE`（回调：`{PAY_NOTIFY_BASE}/api/pay/creem/notify`，`creem_test_*` 自动走测试 API）
 - **掉单自动对账任务**：`PAY_RECONCILE_INTERVAL_SECS`（默认 `300`，下限 `60`）、`PAY_RECONCILE_MIN_AGE_SECS`（默认 `300`）、`PAY_RECONCILE_CLOSE_AFTER_SECS`（默认 `7200`）
 
 ---
