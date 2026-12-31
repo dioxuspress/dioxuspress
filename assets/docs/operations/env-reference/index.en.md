@@ -80,6 +80,7 @@ Shared webhook base `PAY_NOTIFY_BASE=https://your-domain.com`:
 - **Alipay**: `ALIPAY_APP_ID`, `ALIPAY_APP_PRIVATE_KEY`, `ALIPAY_PUBLIC_KEY`, `ALIPAY_GATEWAY` (`{PAY_NOTIFY_BASE}/api/pay/alipay/notify`)
 - **WeChat Pay v3**: `WECHAT_MCHID`, `WECHAT_APP_ID`, `WECHAT_API_V3_KEY`, `WECHAT_MCH_PRIVATE_KEY`, `WECHAT_MCH_SERIAL_NO`, `WECHAT_PLATFORM_PUBLIC_KEY` (`{PAY_NOTIFY_BASE}/api/pay/wechat/notify`)
 - **Stripe**: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (`{PAY_NOTIFY_BASE}/api/pay/stripe/notify`)
+- **Creem (MoR, paid courses only)**: `CREEM_API_KEY`, `CREEM_WEBHOOK_SECRET`, optional `CREEM_DEFAULT_PRODUCT_ID`, `CREEM_API_BASE` (`{PAY_NOTIFY_BASE}/api/pay/creem/notify`; `creem_test_*` keys auto-route to Creem test API)
 - **Background Reconciliation**: `PAY_RECONCILE_INTERVAL_SECS` (default `300`, min `60`), `PAY_RECONCILE_MIN_AGE_SECS` (`300`), `PAY_RECONCILE_CLOSE_AFTER_SECS` (`7200`)
 
 ---
