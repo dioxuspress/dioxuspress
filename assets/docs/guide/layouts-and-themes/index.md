@@ -33,7 +33,7 @@ DioxusPress 将**页面骨架（Layout）**与**配色语义变量（Theme）**�
 
 ## 2. 10 套内置双模主题实时试穿
 
-DioxusPress 与官方组件库底座 [`dioxus-ui`（`dioxus-shadcn`）](https://ui.dioxuspress.dev) 共用统一的 shadcn/ui v4 语义化 CSS 变量体系，并将精选调色盘合成为**亮色（`:root`）+ 暗色（`.dark`）成对调优**的 10 套内置双模主题，所有正文与主按钮对比度均严格通过 **WCAG AA（≥ 4.5:1）** 自动化单测守卫。
+DioxusPress 与官方组件库底座 [`dioxus-ui`（`dioxus-shadcn`）](https://dxui.dev) 共用统一的 shadcn/ui v4 语义化 CSS 变量体系，并将精选调色盘合成为**亮色（`:root`）+ 暗色（`.dark`）成对调优**的 10 套内置双模主题，所有正文与主按钮对比度均严格通过 **WCAG AA（≥ 4.5:1）** 自动化单测守卫。
 
 服务端 `<head>` 内联了零 `'unsafe-eval'` 的极小静态脚本 `DARK_MODE_BOOT_SCRIPT`，在首帧绘制前即根据 `localStorage.theme` 或系统 `prefers-color-scheme` 挂载 `html.dark`，彻底消除 SSR 水合时的白屏闪光。
 

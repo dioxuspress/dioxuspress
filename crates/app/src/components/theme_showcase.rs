@@ -70,9 +70,9 @@ fn ThemeShowcaseInner() -> Element {
   let copied_btn_text = if is_en { "✓ Copied" } else { "✓ 已复制" };
   let reset_btn_text = if is_en { "Reset to site default" } else { "恢复站点默认主题" };
   let ui_link_text = if is_en {
-    "Explore all 84 components across themes on ui.dioxuspress.dev ↗"
+    "Explore all 84 components across themes on dxui.dev ↗"
   } else {
-    "前往 ui.dioxuspress.dev 预览 84 个组件的主题表现 ↗"
+    "前往 dxui.dev 预览 84 个组件的主题表现 ↗"
   };
 
   rsx! {
@@ -189,7 +189,7 @@ fn ThemeShowcaseInner() -> Element {
           "{reset_btn_text}"
         }
         a {
-          href: "https://ui.dioxuspress.dev",
+          href: "https://dxui.dev",
           target: "_blank",
           rel: "noopener noreferrer",
           class: "font-medium text-primary hover:underline",

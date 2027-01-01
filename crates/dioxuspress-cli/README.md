@@ -32,5 +32,5 @@ docker compose up -d
 
 - Official Docs: <https://dioxuspress.dev>
 - Starter Templates Preview: <https://dioxuspress.dev/templates>
-- UI Component Library: <https://ui.dioxuspress.dev>
+- UI Component Library: <https://dxui.dev>
 - Source Code: <https://github.com/dioxuspress/dioxuspress>

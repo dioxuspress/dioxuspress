@@ -186,7 +186,7 @@
           {
             "label": "dioxus-shadcn 组件库",
             "label_en": "dioxus-shadcn UI",
-            "href": "https://ui.dioxuspress.dev"
+            "href": "https://dxui.dev"
           },
           {
             "label": "DxCraft 商业模板",
@@ -223,7 +223,7 @@
     },
     {
       "key": "nav.components",
-      "route": "https://ui.dioxuspress.dev/",
+      "route": "https://dxui.dev/",
       "new_tab": false
     }
   ],
