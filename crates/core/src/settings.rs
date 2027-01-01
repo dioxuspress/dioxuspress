@@ -579,7 +579,7 @@ pub struct ModerationThresholdsConfig {
 pub struct NavItem {
   /// 国际化词条 key 或字面显示文本。
   pub key: String,
-  /// 点击跳转路由路径或外部 URL（如 `"/templates"` 或 `"https://ui.dioxuspress.dev/"`）。
+  /// 点击跳转路由路径或外部 URL（如 `"/templates"` 或 `"https://dxui.dev/"`）。
   pub route: String,
   /// 是否在新标签页打开（未设置时：`http(s)://` 外链默认新开标签页，设为 `false` 可同标签页直达兄弟站点）。
   #[serde(default)]
@@ -1889,29 +1889,29 @@ mod tests {
   fn sibling_same_tab_nav_item_propagates_current_language() {
     let sibling = NavItem {
       key: "nav.components".to_string(),
-      route: "https://ui.dioxuspress.dev/".to_string(),
+      route: "https://dxui.dev/".to_string(),
       new_tab: Some(false),
     };
     assert!(!sibling.opens_in_new_tab());
-    assert_eq!(sibling.resolved_href(Language::Zh), "https://ui.dioxuspress.dev/?lang=zh");
-    assert_eq!(sibling.resolved_href(Language::En), "https://ui.dioxuspress.dev/?lang=en");
+    assert_eq!(sibling.resolved_href(Language::Zh), "https://dxui.dev/?lang=zh");
+    assert_eq!(sibling.resolved_href(Language::En), "https://dxui.dev/?lang=en");
 
     let with_query_and_hash = NavItem {
       key: "nav.components".to_string(),
-      route: "https://ui.dioxuspress.dev/?from=docs#button".to_string(),
+      route: "https://dxui.dev/?from=docs#button".to_string(),
       new_tab: Some(false),
     };
     assert_eq!(
       with_query_and_hash.resolved_href(Language::En),
-      "https://ui.dioxuspress.dev/?from=docs&lang=en#button"
+      "https://dxui.dev/?from=docs&lang=en#button"
     );
 
     let preset_lang = NavItem {
       key: "nav.components".to_string(),
-      route: "https://ui.dioxuspress.dev/?lang=zh".to_string(),
+      route: "https://dxui.dev/?lang=zh".to_string(),
       new_tab: Some(false),
     };
-    assert_eq!(preset_lang.resolved_href(Language::En), "https://ui.dioxuspress.dev/?lang=zh");
+    assert_eq!(preset_lang.resolved_href(Language::En), "https://dxui.dev/?lang=zh");
 
     let external_new_tab = NavItem {
       key: "nav.github".to_string(),

@@ -10,7 +10,7 @@ tags: [Rust, Dioxus, Security, CSP, Tailwind, UI]
 
 Many interactive web frameworks quietly rely on `eval()` or `new Function()` for popovers, dynamic bindings, or client-side tooling — forcing teams to weaken their `Content-Security-Policy` with `'unsafe-eval'`. For community platforms that host user-generated content, keeping `'unsafe-eval'` disabled is a critical defense-in-depth boundary.
 
-In **DioxusPress v0.2**, we upgraded the entire UI layer to [`dioxus-shadcn 0.7.0`](https://ui.dioxuspress.dev) (100 pure-Rust Dioxus 0.7 components, accessible primitives, and 33 themes) while keeping our strict CSP intact across every route.
+In **DioxusPress v0.2**, we upgraded the entire UI layer to [`dioxus-shadcn 0.7.0`](https://dxui.dev) (100 pure-Rust Dioxus 0.7 components, accessible primitives, and 33 themes) while keeping our strict CSP intact across every route.
 
 ## How `dioxus-shadcn 0.7.0` Stays 100% CSP-Clean
 
@@ -51,4 +51,4 @@ Alongside strict CSP headers, DioxusPress ships a hardened baseline out of the b
 - Allowlist HTML sanitization (`ammonia`) on all user-authored forum topics and comments;
 - Strict slug and canonical path validation (`is_safe_slug`, `safe_join_under`) plus per-IP rate limiting on write endpoints.
 
-Explore all 100 live components at [`ui.dioxuspress.dev`](https://ui.dioxuspress.dev), or check out the [Layouts & Themes Guide](/docs/guide/layouts-and-themes) to tailor your own site.
+Explore all 100 live components at [`dxui.dev`](https://dxui.dev), or check out the [Layouts & Themes Guide](/docs/guide/layouts-and-themes) to tailor your own site.

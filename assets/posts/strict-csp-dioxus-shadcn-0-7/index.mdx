@@ -10,7 +10,7 @@ tags: [Rust, Dioxus, Security, CSP, Tailwind, UI]
 
 很多现代 Web 框架在接入富交互弹窗、悬浮定位、动态表单或主题切换时，常常不知不觉引入 `eval()` / `new Function()`，迫使服务端放开 `Content-Security-Policy` 中的 `'unsafe-eval'`。但在开放社区与知识平台场景下，关闭 `'unsafe-eval'` 是阻断 XSS 链式利用的关键底线。
 
-在 **DioxusPress v0.2** 中，我们将全站 UI 底座升级到了自研的 [`dioxus-shadcn 0.7.0`](https://ui.dioxuspress.dev)（100 个纯 Rust Dioxus 0.7 组件、无障碍原语与 33 套预设主题），并在全站响应头里持续强制无 `'unsafe-eval'` 的严格 CSP。
+在 **DioxusPress v0.2** 中，我们将全站 UI 底座升级到了自研的 [`dioxus-shadcn 0.7.0`](https://dxui.dev)（100 个纯 Rust Dioxus 0.7 组件、无障碍原语与 33 套预设主题），并在全站响应头里持续强制无 `'unsafe-eval'` 的严格 CSP。
 
 ## 为什么 `dioxus-shadcn 0.7.0` 天然兼容严格 CSP？
 
@@ -53,4 +53,4 @@ fn ThemeStyle() -> Element {
 - **用户内容白名单清洗**：论坛帖子、评论与外部 Markdown 全部经 `ammonia` 白名单过滤危险标签与事件属性；
 - **边界防护**：所有文件/slug 路径统一经过 `is_safe_slug` / `safe_join_under` 校验，阻断路径穿越；高风险写接口叠加令牌桶限流与二次确认。
 
-欢迎前往 [`ui.dioxuspress.dev`](https://ui.dioxuspress.dev) 在线交互体验全部 100 个 `dioxus-shadcn 0.7.0` 组件，或阅读 [布局与主题指南](/docs/guide/layouts-and-themes) 定制自己的站点外观。
+欢迎前往 [`dxui.dev`](https://dxui.dev) 在线交互体验全部 100 个 `dioxus-shadcn 0.7.0` 组件，或阅读 [布局与主题指南](/docs/guide/layouts-and-themes) 定制自己的站点外观。

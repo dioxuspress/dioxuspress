@@ -33,7 +33,7 @@ Designed for large multi-domain portals such as [Rust in Everything](https://rus
 
 ## 2. Live Preview: 10 Built-In Dual-Mode Themes
 
-DioxusPress shares the shadcn/ui v4 semantic CSS token architecture with [`dioxus-ui` (`dioxus-shadcn`)](https://ui.dioxuspress.dev). Each of the 10 built-in presets pairs a tuned **light palette (`:root`)** with a **dark palette (`.dark`)**, enforced by automated unit tests to meet **WCAG AA contrast (`>= 4.5:1`)** on body copy and primary actions.
+DioxusPress shares the shadcn/ui v4 semantic CSS token architecture with [`dioxus-ui` (`dioxus-shadcn`)](https://dxui.dev). Each of the 10 built-in presets pairs a tuned **light palette (`:root`)** with a **dark palette (`.dark`)**, enforced by automated unit tests to meet **WCAG AA contrast (`>= 4.5:1`)** on body copy and primary actions.
 
 A tiny CSP-safe inline boot script (`DARK_MODE_BOOT_SCRIPT`, zero `'unsafe-eval'`) applies `html.dark` before first paint based on `localStorage.theme` or `prefers-color-scheme`, eliminating white flashes during SSR hydration.
 
