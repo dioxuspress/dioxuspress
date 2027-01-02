@@ -57,7 +57,7 @@ fn AnnouncementBar() -> Element {
   }
 
   rsx! {
-    div { class: "relative bg-gradient-to-r from-cyan-600 via-sky-600 to-blue-600 text-white text-xs sm:text-sm py-2 px-10 text-center font-medium",
+    div { class: "relative bg-primary text-primary-foreground text-xs sm:text-sm py-2.5 px-10 text-center font-medium [overflow-wrap:anywhere]",
       if let Some(url) = href {
         if is_external_or_raw_href(&url) {
           a {
@@ -81,7 +81,7 @@ fn AnnouncementBar() -> Element {
       }
       button {
         r#type: "button",
-        class: "absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded hover:bg-white/15 transition-colors",
+        class: "absolute right-2.5 top-1/2 -translate-y-1/2 grid size-9 place-items-center rounded hover:bg-primary-foreground/10 transition-colors",
         "aria-label": "{t(lang(), \"nav.dismiss_announcement\")}",
         onclick: move |_| {
           dismissed.set(true);
@@ -147,14 +147,14 @@ pub fn DocsShell(current_path: String, children: Element) -> Element {
       AnnouncementBar {}
 
       header { class: "sticky top-0 z-50 border-b border-slate-200/80 bg-white/90 backdrop-blur dark:bg-slate-950/85 dark:border-slate-800",
-        div { class: "max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-4",
+        div { class: "max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-2 sm:gap-4",
           // 左侧：移动端菜单按钮 + 品牌标识 + 左对齐扁平导航（Docusaurus 经典布局）
-          div { class: "flex items-center gap-2 md:gap-6 min-w-0",
+          div { class: "flex items-center gap-2 lg:gap-4 xl:gap-6 min-w-0",
             Button {
               r#type: "button",
               variant: ButtonVariant::Ghost,
               size: ButtonSize::Icon,
-              class: "md:hidden -ml-1 text-muted-foreground",
+              class: "lg:hidden -ml-1 shrink-0 text-muted-foreground",
               onclick: move |_| show_mobile_menu.set(!show_mobile_menu()),
               "aria-label": "{t(lang(), \"nav.menu\")}",
               "aria-expanded": show_mobile_menu().to_string(),
@@ -165,11 +165,11 @@ pub fn DocsShell(current_path: String, children: Element) -> Element {
 
             Link {
               to: "/",
-              class: "font-extrabold tracking-tight text-flow text-lg inline-flex items-center gap-2 shrink-0",
+              class: "inline-flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap text-lg font-extrabold tracking-tight text-foreground [&_img]:min-w-0",
               super::BrandMark {}
             }
 
-            nav { class: "hidden md:flex items-center gap-1", "aria-label": "{t(lang(), \"nav.main\")}",
+            nav { class: "hidden lg:flex items-center gap-1", "aria-label": "{t(lang(), \"nav.main\")}",
               if on_docs {
                 Link { to: "/docs", class: nav_item_class("/docs"), "{t(lang(), \"nav.docs\")}" }
               }
@@ -220,7 +220,7 @@ pub fn DocsShell(current_path: String, children: Element) -> Element {
           }
 
           // 右侧：搜索胶囊 + GitHub + 主题 / 语言 / 暗色 / 可选登录
-          div { class: "flex items-center gap-1.5 sm:gap-2 shrink-0",
+          div { class: "flex shrink-0 items-center gap-1 sm:gap-2",
             SearchButton {}
 
             if let Some(gh_url) = site_cfg.github_repo_url() {
@@ -230,7 +230,7 @@ pub fn DocsShell(current_path: String, children: Element) -> Element {
                 rel: "noopener noreferrer",
                 title: "{t(lang(), \"nav.github\")}",
                 "aria-label": "{t(lang(), \"nav.github\")}",
-                class: "inline-flex items-center justify-center h-8 w-8 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors",
+                class: "inline-flex items-center justify-center size-9 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors",
                 svg { class: "w-4.5 h-4.5", fill: "currentColor", view_box: "0 0 24 24",
                   path {
                     fill_rule: "evenodd",
@@ -283,8 +283,8 @@ pub fn DocsShell(current_path: String, children: Element) -> Element {
 
       // 移动端侧滑抽屉
       Sheet { open: show_mobile_menu(), on_open_change: move |v| show_mobile_menu.set(v),
-        SheetOverlay { class: "md:hidden" }
-        SheetContent { side: SheetSide::Left, class: "md:hidden w-72 overflow-y-auto",
+        SheetOverlay { class: "lg:hidden" }
+        SheetContent { side: SheetSide::Left, class: "lg:hidden w-72 overflow-y-auto",
           div { class: "flex items-center justify-between pb-3 border-b border-border",
             SheetTitle { "{t(lang(), \"nav.menu\")}" }
             SheetClose {
@@ -348,7 +348,7 @@ pub fn DocsShell(current_path: String, children: Element) -> Element {
         }
       }
 
-      main { id: "main-content", class: "flex-1",
+      main { id: "main-content", class: "min-w-0 flex-1",
         {children}
       }
 
@@ -358,7 +358,7 @@ pub fn DocsShell(current_path: String, children: Element) -> Element {
             div { class: "col-span-2 md:col-span-2",
               Link {
                 to: "/",
-                class: "font-extrabold text-flow text-base inline-flex items-center gap-2",
+                class: "inline-flex items-center gap-2 font-extrabold text-foreground",
                 super::BrandMark {}
               }
               p { class: "mt-3 max-w-sm text-slate-500 dark:text-slate-400 leading-relaxed",
@@ -441,7 +441,7 @@ pub fn DocsShell(current_path: String, children: Element) -> Element {
             let support_email = site_cfg.footer_support_email();
             let icp = site_cfg.footer_icp();
             rsx! {
-              div { class: "py-5 border-t border-slate-200/70 dark:border-slate-900 text-xs text-slate-400 flex flex-wrap items-center justify-between gap-4",
+              div { class: "py-5 border-t border-slate-200/70 dark:border-slate-900 text-xs text-muted-foreground flex flex-wrap items-center justify-between gap-4",
                 span { "© {site_cfg.footer_copyright()}" }
                 if !legal_links.is_empty() || support_email.is_some() || icp.is_some() {
                   div { class: "flex flex-wrap items-center gap-4",

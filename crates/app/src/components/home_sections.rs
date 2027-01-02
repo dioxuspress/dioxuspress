@@ -268,26 +268,36 @@ pub fn CommunityFeed(blog: bool, forum: bool) -> Element {
   let grid =
     if blog && forum { "grid grid-cols-1 lg:grid-cols-2 gap-6" } else { "grid grid-cols-1 gap-6" };
   rsx! {
-      section { class: "py-20 bg-white dark:bg-slate-950",
+      section { class: "border-t border-border bg-background py-10 sm:py-14",
           Container {
-              div { class: "mb-10",
-                  h2 { class: "text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white", "{t(lang(), \"home.community.title\")}" }
-                  p { class: "mt-2 text-slate-600 dark:text-slate-400", "{t(lang(), \"home.community.subtitle\")}" }
+              if blog && forum {
+                  div { class: "mb-8",
+                      h2 { class: "text-2xl font-bold tracking-tight text-foreground", "{t(lang(), \"home.community.title\")}" }
+                      p { class: "mt-2 text-muted-foreground", "{t(lang(), \"home.community.subtitle\")}" }
+                  }
               }
               div { class: grid,
                   if blog {
-                      div { class: "rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 p-5",
+                      div { class: if blog && forum { "rounded-xl border border-border bg-card p-5" },
                           div { class: "flex items-center justify-between mb-3",
-                              h3 { class: "text-sm font-semibold text-slate-700 dark:text-slate-200", "{t(lang(), \"home.community.blog\")}" }
+                              if blog && forum {
+                                  h3 { class: "text-sm font-semibold text-slate-700 dark:text-slate-200", "{t(lang(), \"home.community.blog\")}" }
+                              } else {
+                                  h2 { class: "text-2xl font-bold tracking-tight text-foreground", "{t(lang(), \"home.community.blog\")}" }
+                              }
                               Link { to: "/blog", class: "text-xs text-[var(--color-primary)] hover:underline", "{t(lang(), \"home.community.blog_all\")}" }
                           }
                           SuspenseBoundary { fallback: |_| loading_spinner(), BlogColumn {} }
                       }
                   }
                   if forum {
-                      div { class: "rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 p-5",
+                      div { class: if blog && forum { "rounded-xl border border-border bg-card p-5" },
                           div { class: "flex items-center justify-between mb-3",
-                              h3 { class: "text-sm font-semibold text-slate-700 dark:text-slate-200", "{t(lang(), \"home.community.forum\")}" }
+                              if blog && forum {
+                                  h3 { class: "text-sm font-semibold text-slate-700 dark:text-slate-200", "{t(lang(), \"home.community.forum\")}" }
+                              } else {
+                                  h2 { class: "text-2xl font-bold tracking-tight text-foreground", "{t(lang(), \"home.community.forum\")}" }
+                              }
                               Link { to: "/topics", class: "text-xs text-[var(--color-primary)] hover:underline", "{t(lang(), \"home.community.forum_all\")}" }
                           }
                           {forum_column()}
@@ -306,7 +316,7 @@ fn BlogColumn() -> Element {
   let posts: Vec<BlogPostSummary> = res().unwrap_or_default();
   rsx! {
       if posts.is_empty() {
-          p { class: "text-sm text-slate-400 py-6 text-center", "{t(lang(), \"home.community.blog_empty\")}" }
+          p { class: "text-sm text-muted-foreground py-6 text-center", "{t(lang(), \"home.community.blog_empty\")}" }
       } else {
           div { class: "divide-y divide-slate-200 dark:divide-slate-800",
               for p in posts.into_iter() {
@@ -316,7 +326,7 @@ fn BlogColumn() -> Element {
                       class: "group block py-3",
                       div { class: "flex items-baseline justify-between gap-3",
                           span { class: "font-medium text-slate-800 dark:text-slate-100 group-hover:text-[var(--color-primary)] transition-colors line-clamp-1", "{p.title}" }
-                          span { class: "shrink-0 text-xs text-slate-400 tabular-nums", "{p.date}" }
+                          span { class: "shrink-0 text-xs text-muted-foreground tabular-nums", "{p.date}" }
                       }
                       p { class: "mt-0.5 text-sm text-slate-500 dark:text-slate-400 line-clamp-1", "{p.description}" }
                   }
@@ -354,7 +364,7 @@ fn ForumColumn() -> Element {
       if state.is_none() {
           {loading_spinner()}
       } else if state == Some(false) {
-          p { class: "text-sm text-slate-400 py-6 text-center", "{t(lang(), \"home.community.forum_failed\")}" }
+          p { class: "text-sm text-muted-foreground py-6 text-center", "{t(lang(), \"home.community.forum_failed\")}" }
       } else if topics.is_empty() {
           div { class: "py-6 text-center space-y-3",
               p { class: "text-sm text-slate-400", "{t(lang(), \"home.community.forum_empty\")}" }
@@ -374,7 +384,7 @@ fn ForumColumn() -> Element {
                       class: "group block py-3",
                       div { class: "flex items-baseline justify-between gap-3",
                           span { class: "font-medium text-slate-800 dark:text-slate-100 group-hover:text-[var(--color-primary)] transition-colors line-clamp-1", "{tpc.title}" }
-                          span { class: "shrink-0 text-xs text-slate-400 tabular-nums", "{tpc.reply_count} {reply_unit}" }
+                          span { class: "shrink-0 text-xs text-muted-foreground tabular-nums", "{tpc.reply_count} {reply_unit}" }
                       }
                       div { class: "mt-0.5 flex items-center gap-2 text-xs text-slate-400",
                           span { class: "px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800", "{tpc.tag}" }

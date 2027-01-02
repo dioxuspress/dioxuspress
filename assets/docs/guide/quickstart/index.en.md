@@ -1,60 +1,39 @@
 ---
-title: "5-Minute Quickstart: Zero-Compile Docker Setup, CLI Scaffolding & Source Development"
-sidebar_label: 5-Minute Quickstart
+title: "Quickstart: Preview a docs site with Docker Compose"
+sidebar_label: Quickstart
 sidebar_position: 1
-description: Launch a documentation site or blog in under 50 seconds with the dioxuspress CLI and prebuilt multi-arch Docker image, or clone the engine for fullstack Rust development.
+description: Create and check a Markdown site with the DioxusPress CLI, preview it with Docker Compose, or run the engine from source with optional community features.
 keywords: [DioxusPress install, dioxuspress init, dioxuspress check, zero database setup, Docker docs]
 ---
 
-# 5-Minute Quickstart
+# Quickstart
 
-DioxusPress offers three clear onboarding paths depending on what you are building:
+## Create and preview a docs site
 
-1. **Zero-Compile 50-Second Setup (Recommended for Authors)**: No Rust toolchain required on the server — scaffold a content folder and run the official prebuilt container.
-2. **Local Engine Development (Zero-Database Mode)**: Clone the Rust workspace to customize UI components, Tailwind styles, or MDX widgets.
-3. **Fullstack Community Portal (with PostgreSQL)**: Enable OAuth2 sign-in, discussion forums, inline paragraph annotations, and paid courses.
-
----
-
-## Path 1: Zero-Compile 50-Second Setup (Recommended)
-
-When your goal is writing Markdown documentation or technical blog posts, pair the lightweight `dioxuspress` CLI with our multi-arch image `ghcr.io/dioxuspress/dioxuspress-basic` (`linux/amd64` + Apple Silicon `linux/arm64`):
-
-### 1. Install the Lightweight CLI (Optional — compiles in ~6 seconds)
+Install **Cargo** and **Docker Compose** and start Docker. In Bash or Zsh, choose a directory where `my-docs` does not exist yet. The first run builds the CLI and downloads the site image.
 
 ```bash
-cargo install dioxuspress-cli
-```
-
-:::tip Pure Docker Without Installing Rust
-If Rust is not installed locally, you can skip the CLI altogether, create a folder containing `docs/index.md`, and run:
-`docker run --rm -p 8080:8080 -v ./my-site:/app/content:ro ghcr.io/dioxuspress/dioxuspress-basic:latest`
-:::
-
-### 2. Scaffold & Validate Your Site
-
-`dioxuspress init` ships with four scenario-tailored presets (`docs`, `blog`, `community`, and `portal` — preview them side by side in the [Templates Showcase](/templates)):
-
-```bash
-# Generate site.json (with IDE JSON Schema autocomplete), starter docs, and docker-compose.yml
-dioxuspress init my-docs --template docs
-cd my-docs
-
-# Millisecond offline check for config typos, YAML frontmatter, code fences, and broken internal links
-dioxuspress check
-```
-
-### 3. Start the Container
-
-```bash
+cargo install dioxuspress-cli &&
+dioxuspress init my-docs &&
+cd my-docs &&
+dioxuspress check &&
 docker compose up -d
 ```
 
-Open `http://localhost:8080` in your browser to explore the Docusaurus-style landing page, three-level sidebar navigation, dual-mode theme switcher, and `⌘K` bilingual full-text search.
+Open the [local preview](http://localhost:8080) once the container starts. Edit the Markdown files in `my-docs/docs/` to start writing. Run `docker compose down` from `my-docs` to stop the preview.
+
+- **Already ran the homepage commands?** Open the preview directly. If port 8080 is busy, update the port mapping and `BASE_URL` in `docker-compose.yml`.
+- **Prefer another template?** The default is `docs`. [Compare templates](/templates) and choose one when creating a new directory, for example `dioxuspress init my-blog --template blog`.
+- **Only have Docker?** Run the command below from a content directory with at least one page, such as `docs/guide/index.md`. Press Ctrl+C to stop the preview.
+
+```bash
+docker run --rm -p 8080:8080 -e BASE_URL=http://localhost:8080 \
+  -v "$PWD:/app/content:ro" ghcr.io/dioxuspress/dioxuspress-basic:latest
+```
 
 ---
 
-## Path 2: Local Engine Development (Zero-Database Mode)
+## Local Engine Development (Zero-Database Mode)
 
 When modifying Rust RSX components or Tailwind CSS styles, use the `dx` CLI with hot reload:
 
@@ -84,7 +63,7 @@ Whenever `--no-default-features` is passed to `dx serve`, explicitly include `--
 
 ---
 
-## Path 3: Fullstack Community Mode (Auth, Forum & Courses)
+## Fullstack Community Mode (Auth, Forum & Courses)
 
 To test OAuth2 sign-in, comments, forum topics, inline annotations, or the `/admin` dashboard locally, start PostgreSQL and run with default features:
 

@@ -1816,6 +1816,18 @@ mod tests {
   }
 
   #[test]
+  fn official_install_command_matches_both_quickstarts() {
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let raw = std::fs::read_to_string(assets.join("site.json")).unwrap();
+    let site: SiteConfig = serde_json::from_str(&raw).unwrap();
+    let command = site.hero_install_command().expect("official homepage command");
+    for name in ["index.md", "index.en.md"] {
+      let guide = std::fs::read_to_string(assets.join("docs/guide/quickstart").join(name)).unwrap();
+      assert!(guide.contains(&format!("```bash\n{command}\n```")), "{name}");
+    }
+  }
+
+  #[test]
   fn official_site_json_passes_diagnostics_with_zero_warnings() {
     let assets_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let raw = std::fs::read_to_string(assets_dir.join("site.json")).expect("read site.json");

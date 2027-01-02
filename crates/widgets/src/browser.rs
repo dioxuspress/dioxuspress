@@ -347,7 +347,12 @@ pub async fn copy_text(text: &str) -> bool {
   #[cfg(target_arch = "wasm32")]
   {
     let Some(w) = web_sys::window() else { return false };
-    let promise = w.navigator().clipboard().write_text(text);
+    // 非安全上下文或内嵌浏览器可能完全不提供 Clipboard API。
+    let clipboard = w.navigator().clipboard();
+    if clipboard.is_null_or_undefined() {
+      return false;
+    }
+    let promise = clipboard.write_text(text);
     wasm_bindgen_futures::JsFuture::from(promise).await.is_ok()
   }
   #[cfg(not(target_arch = "wasm32"))]

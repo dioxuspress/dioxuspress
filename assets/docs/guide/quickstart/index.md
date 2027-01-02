@@ -1,60 +1,39 @@
 ---
-title: 5 分钟快速开始：零编译 Docker 建站、CLI 脚手架与源码开发
-sidebar_label: 5 分钟快速开始
+title: 快速开始：用 Docker Compose 预览文档站
+sidebar_label: 快速开始
 sidebar_position: 1
-description: 使用 dioxuspress CLI 与官方预构建零数据库镜像在 50 秒内启动文档或博客站，或克隆源码运行全栈模式。
+description: 使用 DioxusPress CLI 创建并校验 Markdown 文档站，通过 Docker Compose 在本地预览，也可以从源码开发或启用社区功能。
 keywords: [DioxusPress 安装, dioxuspress init, dioxuspress check, 零数据库启动, Docker 建站]
 ---
 
-# 5 分钟快速开始
+# 快速开始
 
-DioxusPress 提供三条清晰的上手路径：
+## 创建并预览文档站
 
-1. **零编译 50 秒建站（推荐大多数内容创作者）**：无需安装 Rust 编译链，一行命令初始化内容目录并通过官方预构建容器启动。
-2. **克隆引擎源码本地开发（零数据库模式）**：适合定制 UI 组件、样式或模块扩展。
-3. **完整全栈社区模式（含 PostgreSQL）**：适合启用 OAuth 登录、话题论坛、段落划线标注与实战课程。
-
----
-
-## 方式一：零编译 50 秒建站（推荐）
-
-只想专注编写 Markdown 文档与技术博客时，使用轻量 CLI `dioxuspress` 搭配官方双架构镜像 `ghcr.io/dioxuspress/dioxuspress-basic`（同时支持 Apple Silicon `arm64` 与 Linux `amd64`）：
-
-### 1. 安装官方轻量 CLI（可选，编译仅需约 6 秒）
+准备好 **Cargo** 和 **Docker Compose**，启动 Docker。在 Bash 或 Zsh 中选择一个不含 `my-docs` 子目录的工作目录，运行以下命令。首次运行需要编译 CLI 并下载站点镜像。
 
 ```bash
-cargo install dioxuspress-cli
-```
-
-:::tip 纯 Docker 免安装运行
-若本机未安装 Rust，也可以跳过 CLI，直接新建含 `docs/index.md` 的目录并执行：
-`docker run --rm -p 8080:8080 -v ./my-site:/app/content:ro ghcr.io/dioxuspress/dioxuspress-basic:latest`
-:::
-
-### 2. 初始化内容仓库并校验
-
-`dioxuspress init` 内置 4 套场景预设（`docs` 文档站、`blog` 极简博客、`community` 社区、`portal` 知识门户；可在 [模板中心](/templates) 在线预览对比）：
-
-```bash
-# 生成带 JSON Schema 自动补全的 site.json、示例文档与 docker-compose.yml
-dioxuspress init my-docs --template docs
-cd my-docs
-
-# 毫秒级静态检查配置拼写、Frontmatter、围栏代码块与站内死链
-dioxuspress check
-```
-
-### 3. 启动容器并预览
-
-```bash
+cargo install dioxuspress-cli &&
+dioxuspress init my-docs &&
+cd my-docs &&
+dioxuspress check &&
 docker compose up -d
 ```
 
-打开浏览器访问 `http://localhost:8080`，即可看到完整的类 Docusaurus 首页、三级文档侧栏、双模主题切换与 `⌘K` 中英文全文检索。
+容器启动后，打开 [本地预览](http://localhost:8080)。修改 `my-docs/docs/` 下的 Markdown 文件即可开始写作。预览结束后，在 `my-docs` 目录运行 `docker compose down`。
+
+- **已运行首页命令**？直接打开预览，无需重复初始化。如果端口 8080 已占用，在 `docker-compose.yml` 中同步调整端口映射和 `BASE_URL`。
+- **想换模板**？默认模板是 `docs`。在[模板中心](/templates)比较其他布局，创建新目录时可指定模板，例如 `dioxuspress init my-blog --template blog`。
+- **只安装了 Docker**？在包含 `docs/` 的内容目录执行以下命令。请确保至少有一篇文章，例如 `docs/guide/index.md`。按 Ctrl+C 停止预览。
+
+```bash
+docker run --rm -p 8080:8080 -e BASE_URL=http://localhost:8080 \
+  -v "$PWD:/app/content:ro" ghcr.io/dioxuspress/dioxuspress-basic:latest
+```
 
 ---
 
-## 方式二：克隆引擎源码本地开发（零数据库模式）
+## 克隆引擎源码本地开发（零数据库模式）
 
 当你需要修改 Rust 组件或 Tailwind CSS 样式时，使用 `dx` CLI 本地热重载：
 
@@ -84,7 +63,7 @@ BASE_URL=http://127.0.0.1:8080 dx serve --web --no-default-features
 
 ---
 
-## 方式三：完整全栈社区模式（含登录、论坛、课程）
+## 完整全栈社区模式（含登录、论坛、课程）
 
 需要本地体验 OAuth 登录、评论、论坛、段落划线标注或管理后台时，启动 PostgreSQL 并使用默认特性集：
 
