@@ -116,6 +116,213 @@ fn str_field(v: &serde_json::Value) -> Option<String> {
   v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string)
 }
 
+/// 兼容 Creem 在不同事件中对 `customer` / `product` / `subscription` 采用纯字符串 ID 或 `{ "id": "..." }` 嵌套对象的双形态。
+fn id_field(v: &serde_json::Value) -> Option<String> {
+  str_field(v).or_else(|| str_field(&v["id"]))
+}
+
+fn parse_rfc3339(v: &serde_json::Value) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+  let raw = str_field(v)?;
+  chrono::DateTime::parse_from_rfc3339(&raw).ok()
+}
+
+fn parse_millis(v: &serde_json::Value) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+  let ms = v.as_i64()?;
+  chrono::DateTime::from_timestamp_millis(ms).map(|dt| dt.fixed_offset())
+}
+
+fn parse_meta_i32(v: &serde_json::Value) -> Option<i32> {
+  if let Some(n) = v.as_i64() {
+    return i32::try_from(n).ok().filter(|&id| id > 0);
+  }
+  str_field(v)?.parse::<i32>().ok().filter(|&id| id > 0)
+}
+
+fn is_valid_https_url(raw: &str) -> bool {
+  if raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    return false;
+  }
+  let Ok(parsed) = url::Url::parse(raw) else {
+    return false;
+  };
+  parsed.scheme() == "https"
+    && parsed.host_str().is_some_and(|h| !h.is_empty() && h.contains('.'))
+    && parsed.username().is_empty()
+    && parsed.password().is_none()
+}
+
+/// `checkout.completed` 携带的客户与订阅上下文（供一次性/周期会员发货落库绑定）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CreemCheckoutContext {
+  pub customer_id: Option<String>,
+  pub subscription_id: Option<String>,
+  pub subscription_status: Option<String>,
+  pub product_id: Option<String>,
+  pub current_period_end: Option<chrono::DateTime<chrono::FixedOffset>>,
+  pub is_recurring: bool,
+}
+
+/// 从已验签的 `checkout.completed` webhook 提取客户与订阅上下文。
+pub fn checkout_context(event: &serde_json::Value) -> CreemCheckoutContext {
+  let obj = &event["object"];
+  let sub = &obj["subscription"];
+  let customer_id = id_field(&obj["customer"])
+    .or_else(|| id_field(&sub["customer"]))
+    .or_else(|| id_field(&obj["order"]["customer"]));
+  let subscription_id = id_field(sub);
+  let subscription_status = str_field(&sub["status"]);
+  let product_id = id_field(&obj["product"])
+    .or_else(|| id_field(&sub["product"]))
+    .or_else(|| id_field(&obj["order"]["product"]));
+  let current_period_end = parse_rfc3339(&sub["current_period_end_date"]);
+  let is_recurring = obj["order"]["type"].as_str() == Some("recurring")
+    || obj["product"]["billing_type"].as_str() == Some("recurring")
+    || subscription_id.is_some();
+  CreemCheckoutContext {
+    customer_id,
+    subscription_id,
+    subscription_status,
+    product_id,
+    current_period_end,
+    is_recurring,
+  }
+}
+
+/// Creem 官方 `subscription.*` 生命周期事件类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreemSubscriptionEventKind {
+  Paid,
+  Active,
+  Trialing,
+  Update,
+  ScheduledCancel,
+  PastDue,
+  Unpaid,
+  Paused,
+  Canceled,
+  Expired,
+}
+
+impl CreemSubscriptionEventKind {
+  /// 依据事件类型与报文 `object.status` 规范化订阅状态。
+  /// 注：Creem `subscription.expired` 报文中 `object.status` 可能仍为 `"active"`，须以事件语义归一化为 `"expired"`。
+  pub fn effective_status(self, raw_status: Option<&str>) -> &'static str {
+    match self {
+      Self::Paid | Self::Active => "active",
+      Self::Trialing => "trialing",
+      Self::ScheduledCancel => "scheduled_cancel",
+      Self::PastDue => "past_due",
+      Self::Unpaid => "unpaid",
+      Self::Paused => "paused",
+      Self::Canceled => "canceled",
+      Self::Expired => "expired",
+      Self::Update => match raw_status.unwrap_or("") {
+        "trialing" => "trialing",
+        "scheduled_cancel" => "scheduled_cancel",
+        "past_due" => "past_due",
+        "unpaid" => "unpaid",
+        "paused" => "paused",
+        "canceled" => "canceled",
+        "expired" => "expired",
+        _ => "active",
+      },
+    }
+  }
+}
+
+/// `subscription.paid` 等事件携带的最新一期交易快照（`last_transaction`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreemSubscriptionTransaction {
+  pub id: String,
+  pub order_id: Option<String>,
+  pub amount_cents: i64,
+  pub currency: String,
+  pub status: String,
+}
+
+/// 已验签的 Creem `subscription.*` 生命周期事件（规范化中立结构）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreemSubscriptionEvent {
+  pub kind: CreemSubscriptionEventKind,
+  pub subscription_id: String,
+  pub customer_id: Option<String>,
+  pub product_id: Option<String>,
+  pub status: String,
+  pub current_period_start: Option<chrono::DateTime<chrono::FixedOffset>>,
+  pub current_period_end: Option<chrono::DateTime<chrono::FixedOffset>>,
+  pub metadata_user_id: Option<i32>,
+  pub metadata_out_trade_no: Option<String>,
+  pub metadata_plan_id: Option<String>,
+  pub last_transaction: Option<CreemSubscriptionTransaction>,
+}
+
+/// 解析已验签的 Creem `subscription.*` webhook 事件。
+/// - 非 `subscription.*` 或未来未知子事件返回 `Ok(None)`；
+/// - 已知 `subscription.*` 缺少关键 `object.id` 时返回 `Err(PayError::Parse)`（fail-closed 返回 400）。
+pub fn parse_subscription_event(
+  event: &serde_json::Value,
+) -> Result<Option<CreemSubscriptionEvent>, PayError> {
+  let Some(event_type) = event["eventType"].as_str() else {
+    return Ok(None);
+  };
+  let kind = match event_type {
+    "subscription.paid" => CreemSubscriptionEventKind::Paid,
+    "subscription.active" => CreemSubscriptionEventKind::Active,
+    "subscription.trialing" => CreemSubscriptionEventKind::Trialing,
+    "subscription.update" => CreemSubscriptionEventKind::Update,
+    "subscription.scheduled_cancel" => CreemSubscriptionEventKind::ScheduledCancel,
+    "subscription.past_due" => CreemSubscriptionEventKind::PastDue,
+    "subscription.unpaid" => CreemSubscriptionEventKind::Unpaid,
+    "subscription.paused" => CreemSubscriptionEventKind::Paused,
+    "subscription.canceled" => CreemSubscriptionEventKind::Canceled,
+    "subscription.expired" => CreemSubscriptionEventKind::Expired,
+    _ => return Ok(None),
+  };
+
+  let obj = &event["object"];
+  let subscription_id =
+    id_field(obj).ok_or_else(|| PayError::Parse(format!("Creem {event_type} 回调缺 object.id")))?;
+  let customer_id = id_field(&obj["customer"]);
+  let product_id = id_field(&obj["product"]);
+  let raw_status = str_field(&obj["status"]);
+  let status = kind.effective_status(raw_status.as_deref()).to_string();
+
+  let tx_val = &obj["last_transaction"];
+  let last_transaction = str_field(&tx_val["id"]).map(|id| CreemSubscriptionTransaction {
+    id,
+    order_id: str_field(&tx_val["order"]),
+    amount_cents: tx_val["amount"].as_i64().unwrap_or(0),
+    currency: str_field(&tx_val["currency"])
+      .map(|c| c.to_ascii_uppercase())
+      .unwrap_or_else(|| "USD".to_string()),
+    status: str_field(&tx_val["status"]).unwrap_or_default(),
+  });
+
+  let current_period_start = parse_rfc3339(&obj["current_period_start_date"])
+    .or_else(|| parse_millis(&tx_val["period_start"]));
+  let current_period_end =
+    parse_rfc3339(&obj["current_period_end_date"]).or_else(|| parse_millis(&tx_val["period_end"]));
+
+  let meta = &obj["metadata"];
+  let metadata_user_id = parse_meta_i32(&meta["user_id"]);
+  let metadata_out_trade_no = str_field(&meta["out_trade_no"]);
+  let metadata_plan_id = str_field(&meta["plan_id"]);
+
+  Ok(Some(CreemSubscriptionEvent {
+    kind,
+    subscription_id,
+    customer_id,
+    product_id,
+    status,
+    current_period_start,
+    current_period_end,
+    metadata_user_id,
+    metadata_out_trade_no,
+    metadata_plan_id,
+    last_transaction,
+  }))
+}
+
 /// 从已验签的 Creem `checkout.*` webhook 中提取我方订单号（`out_trade_no`）。
 /// 返回 `None` 表示该结账不带本站订单引用（例如 Creem Dashboard 托管的静态直购链接）。
 pub fn checkout_out_trade_no(event: &serde_json::Value) -> Option<String> {
@@ -173,6 +380,43 @@ impl CreemProvider {
   pub fn config(&self) -> &CreemConfig {
     &self.cfg
   }
+
+  /// 构造 Creem Customer Billing Portal 链接请求（`POST /v1/customers/billing`）。
+  pub fn build_portal_request(&self, customer_id: &str) -> Result<PayRequest, PayError> {
+    let cid = customer_id.trim();
+    if cid.is_empty() || cid.chars().any(|c| c.is_whitespace() || c.is_control()) {
+      return Err(PayError::Gateway("无效的 Creem customer_id".to_string()));
+    }
+    let body = serde_json::json!({ "customer_id": cid }).to_string();
+    Ok(PayRequest {
+      url: format!("{}/v1/customers/billing", self.cfg.api_base),
+      method: "POST".to_string(),
+      headers: vec![
+        ("x-api-key".to_string(), self.cfg.api_key.clone()),
+        ("Content-Type".to_string(), "application/json".to_string()),
+        ("Accept".to_string(), "application/json".to_string()),
+      ],
+      body,
+      body_is_form: false,
+      form: vec![],
+      sign_payload: None,
+    })
+  }
+
+  /// 解析 Customer Billing Portal 响应并强制校验 `https://` 跳转链接安全。
+  pub fn parse_portal_response(&self, body: &str) -> Result<String, PayError> {
+    let json: serde_json::Value = serde_json::from_str(body)
+      .map_err(|e| PayError::Parse(format!("解析 Creem 账单门户响应失败: {e}")))?;
+    if let Some(link) = str_field(&json["customer_portal_link"]) {
+      if is_valid_https_url(&link) {
+        return Ok(link);
+      }
+      return Err(PayError::Parse("Creem 账单门户返回了非法的跳转链接".to_string()));
+    }
+    let detail =
+      extract_error_message(&json).unwrap_or_else(|| "Creem 未返回 customer_portal_link".into());
+    Err(PayError::Gateway(format!("获取 Creem 账单门户失败: {detail}")))
+  }
 }
 
 fn extract_error_message(json: &serde_json::Value) -> Option<String> {
@@ -210,15 +454,32 @@ impl PaymentProvider for CreemProvider {
       },
     };
 
+    let clean_return_path = crate::sanitize_return_path(&req.return_path).unwrap_or("/me/orders");
+    let success_url =
+      format!("{}{clean_return_path}?checkout_order={}", self.cfg.return_base, req.out_trade_no);
+    let mut metadata = serde_json::Map::new();
+    for (k, v) in &req.metadata {
+      if !k.trim().is_empty() && !v.trim().is_empty() {
+        metadata.insert(k.clone(), serde_json::Value::String(v.clone()));
+      }
+    }
+    metadata
+      .insert("out_trade_no".to_string(), serde_json::Value::String(req.out_trade_no.clone()));
+
     let mut payload = serde_json::json!({
       "product_id": product_id,
       "request_id": req.out_trade_no,
       "units": 1,
-      "success_url": format!("{}/me/orders", self.cfg.return_base),
-      "metadata": {
-        "out_trade_no": req.out_trade_no,
-      },
+      "success_url": success_url,
+      "metadata": metadata,
     });
+    if let Some(email) = req.customer_email.as_deref().map(str::trim).filter(|e| {
+      !e.is_empty() && e.contains('@') && !e.chars().any(|c| c.is_whitespace() || c.is_control())
+    }) {
+      if let Some(obj) = payload.as_object_mut() {
+        obj.insert("customer".to_string(), serde_json::json!({ "email": email }));
+      }
+    }
     if use_custom_price {
       if !(MIN_CUSTOM_PRICE_CENTS..=MAX_CUSTOM_PRICE_CENTS).contains(&req.amount_cents) {
         return Err(PayError::Gateway(format!(
@@ -358,9 +619,27 @@ mod tests {
     assert_eq!(body["product_id"], "prod_course_1");
     assert_eq!(body["request_id"], "RIE1");
     assert_eq!(body["units"], 1);
-    assert_eq!(body["success_url"], "https://example.com/me/orders");
+    assert_eq!(body["success_url"], "https://example.com/course/rust-systems?checkout_order=RIE1");
     assert_eq!(body["metadata"]["out_trade_no"], "RIE1");
+    assert!(body.get("customer").is_none());
     assert!(body.get("custom_price").is_none(), "dedicated product should not force custom_price");
+
+    // Unsafe return_path falls back to /me/orders; metadata & valid customer_email are forwarded
+    let mut sub_req = sample_req(Some("prod_pro_monthly"), 900);
+    sub_req.return_path = "https://evil.example/phish".into();
+    sub_req.customer_email = Some("buyer@example.com".into());
+    sub_req.metadata.insert("user_id".into(), "42".into());
+    sub_req.metadata.insert("plan_id".into(), "pro-monthly".into());
+    let OrderCall::Http(sub_pr) = p.build_order(&sub_req).unwrap() else {
+      panic!("Creem checkout requires HTTP");
+    };
+    let sub_body: serde_json::Value = serde_json::from_str(&sub_pr.body).unwrap();
+    assert_eq!(sub_body["success_url"], "https://example.com/me/orders?checkout_order=RIE1");
+    assert_eq!(sub_body["customer"]["email"], "buyer@example.com");
+    assert_eq!(sub_body["metadata"]["user_id"], "42");
+    assert_eq!(sub_body["metadata"]["plan_id"], "pro-monthly");
+    assert_eq!(sub_body["metadata"]["out_trade_no"], "RIE1");
+    assert!(sub_body.get("custom_price").is_none());
   }
 
   #[test]
@@ -545,5 +824,161 @@ mod tests {
       }
     });
     assert_eq!(checkout_out_trade_no(&static_link), None);
+  }
+
+  #[test]
+  fn checkout_context_handles_string_and_object_shapes() {
+    // Official Creem checkout.completed recurring payload: customer is object, subscription.customer is string
+    let recurring = serde_json::json!({
+      "eventType": "checkout.completed",
+      "object": {
+        "id": "ch_rec_1",
+        "order": { "id": "ord_rec_1", "type": "recurring", "customer": "cust_1", "product": "prod_1" },
+        "product": { "id": "prod_1", "billing_type": "recurring" },
+        "customer": { "id": "cust_1", "email": "a@example.com" },
+        "subscription": {
+          "id": "sub_1",
+          "product": "prod_1",
+          "customer": "cust_1",
+          "status": "active",
+          "current_period_start_date": "2027-01-02T00:00:00.000Z",
+          "current_period_end_date": "2027-02-02T00:00:00.000Z"
+        }
+      }
+    });
+    let ctx = checkout_context(&recurring);
+    assert!(ctx.is_recurring);
+    assert_eq!(ctx.customer_id.as_deref(), Some("cust_1"));
+    assert_eq!(ctx.subscription_id.as_deref(), Some("sub_1"));
+    assert_eq!(ctx.subscription_status.as_deref(), Some("active"));
+    assert_eq!(ctx.product_id.as_deref(), Some("prod_1"));
+    assert_eq!(
+      ctx.current_period_end.map(|t| t.to_rfc3339()),
+      Some("2027-02-02T00:00:00+00:00".to_string())
+    );
+
+    // One-time checkout with string product & customer IDs
+    let onetime = serde_json::json!({
+      "eventType": "checkout.completed",
+      "object": {
+        "id": "ch_one_1",
+        "order": { "id": "ord_one_1", "type": "onetime", "customer": "cust_2" },
+        "product": "prod_pass_1"
+      }
+    });
+    let ctx_one = checkout_context(&onetime);
+    assert!(!ctx_one.is_recurring);
+    assert_eq!(ctx_one.customer_id.as_deref(), Some("cust_2"));
+    assert_eq!(ctx_one.subscription_id, None);
+    assert_eq!(ctx_one.product_id.as_deref(), Some("prod_pass_1"));
+  }
+
+  #[test]
+  fn parse_subscription_event_covers_all_lifecycle_events_and_dual_shapes() {
+    // Official subscription.paid with nested customer/product objects and last_transaction
+    let paid = serde_json::json!({
+      "id": "evt_paid_1",
+      "eventType": "subscription.paid",
+      "object": {
+        "id": "sub_1",
+        "product": { "id": "prod_monthly" },
+        "customer": { "id": "cust_1", "email": "u@example.com" },
+        "status": "active",
+        "current_period_start_date": "2027-01-02T00:00:00.000Z",
+        "current_period_end_date": "2027-02-02T00:00:00.000Z",
+        "last_transaction": {
+          "id": "tran_1",
+          "order": "ord_1",
+          "amount": 900,
+          "amount_paid": 1089,
+          "currency": "usd",
+          "status": "paid",
+          "customer": null
+        },
+        "metadata": {
+          "user_id": "42",
+          "out_trade_no": "RIE42",
+          "plan_id": "pro-monthly"
+        }
+      }
+    });
+    let ev = parse_subscription_event(&paid).unwrap().unwrap();
+    assert_eq!(ev.kind, CreemSubscriptionEventKind::Paid);
+    assert_eq!(ev.subscription_id, "sub_1");
+    assert_eq!(ev.customer_id.as_deref(), Some("cust_1"));
+    assert_eq!(ev.product_id.as_deref(), Some("prod_monthly"));
+    assert_eq!(ev.status, "active");
+    assert_eq!(ev.metadata_user_id, Some(42));
+    assert_eq!(ev.metadata_out_trade_no.as_deref(), Some("RIE42"));
+    assert_eq!(ev.metadata_plan_id.as_deref(), Some("pro-monthly"));
+    let tx = ev.last_transaction.unwrap();
+    assert_eq!(tx.id, "tran_1");
+    assert_eq!(tx.order_id.as_deref(), Some("ord_1"));
+    assert_eq!(tx.amount_cents, 900);
+    assert_eq!(tx.currency, "USD");
+    assert_eq!(tx.status, "paid");
+
+    // Official Creem quirk: subscription.expired can still report object.status = "active"
+    let expired = serde_json::json!({
+      "eventType": "subscription.expired",
+      "object": {
+        "id": "sub_1",
+        "product": "prod_monthly",
+        "customer": "cust_1",
+        "status": "active",
+        "current_period_end_date": "2027-02-02T00:00:00.000Z"
+      }
+    });
+    let ev_exp = parse_subscription_event(&expired).unwrap().unwrap();
+    assert_eq!(ev_exp.kind, CreemSubscriptionEventKind::Expired);
+    assert_eq!(ev_exp.status, "expired");
+    assert_eq!(ev_exp.customer_id.as_deref(), Some("cust_1"));
+    assert_eq!(ev_exp.product_id.as_deref(), Some("prod_monthly"));
+
+    // Non-subscription events return Ok(None)
+    let credits =
+      serde_json::json!({ "eventType": "credits.granted", "object": { "id": "cct_1" } });
+    assert_eq!(parse_subscription_event(&credits).unwrap(), None);
+
+    // Red control: known subscription.* missing object.id must fail closed
+    let broken = serde_json::json!({ "eventType": "subscription.canceled", "object": {} });
+    assert!(matches!(parse_subscription_event(&broken), Err(PayError::Parse(_))));
+  }
+
+  #[test]
+  fn portal_request_and_response_enforce_valid_customer_and_https_link() {
+    let p = provider(None, "creem_test_portal");
+    let pr = p.build_portal_request("cust_abc123").unwrap();
+    assert_eq!(pr.url, "https://test-api.creem.io/v1/customers/billing");
+    assert_eq!(pr.method, "POST");
+    assert_eq!(header_get(&pr, "x-api-key"), Some("creem_test_portal"));
+    let body: serde_json::Value = serde_json::from_str(&pr.body).unwrap();
+    assert_eq!(body["customer_id"], "cust_abc123");
+
+    // Red controls for customer_id
+    assert!(matches!(p.build_portal_request(""), Err(PayError::Gateway(_))));
+    assert!(matches!(p.build_portal_request("cust bad"), Err(PayError::Gateway(_))));
+
+    // Green portal link response
+    let link = p
+      .parse_portal_response(
+        r#"{"customer_portal_link":"https://creem.io/my-orders/login/tok123"}"#,
+      )
+      .unwrap();
+    assert_eq!(link, "https://creem.io/my-orders/login/tok123");
+
+    // Red controls: non-https / javascript / gateway error
+    assert!(matches!(
+      p.parse_portal_response(r#"{"customer_portal_link":"http://creem.io/my-orders/login/tok"}"#),
+      Err(PayError::Parse(_))
+    ));
+    assert!(matches!(
+      p.parse_portal_response(r#"{"customer_portal_link":"javascript:alert(1)"}"#),
+      Err(PayError::Parse(_))
+    ));
+    assert!(matches!(
+      p.parse_portal_response(r#"{"statusCode":404,"message":"Customer not found"}"#),
+      Err(PayError::Gateway(m)) if m.contains("Customer not found")
+    ));
   }
 }

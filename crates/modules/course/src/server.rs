@@ -1570,6 +1570,14 @@ pub struct MembershipInfo {
   pub tier: String,
   pub expires_at: String,
   pub active: bool,
+  #[serde(default)]
+  pub source: String,
+  #[serde(default)]
+  pub plan_id: Option<String>,
+  #[serde(default)]
+  pub subscription_status: Option<String>,
+  #[serde(default)]
+  pub has_billing_portal: bool,
 }
 
 /// Admin 列表项：会员 + 用户昵称。
@@ -1580,9 +1588,15 @@ pub struct MembershipAdminInfo {
   pub tier: String,
   pub expires_at: String,
   pub active: bool,
+  #[serde(default)]
+  pub source: String,
+  #[serde(default)]
+  pub plan_id: Option<String>,
+  #[serde(default)]
+  pub subscription_status: Option<String>,
 }
 
-/// 当前用户的会员状态（个人中心展示）。
+/// 当前用户的会员状态（个人中心与付费墙展示）。
 #[post("/api/courses/membership/mine")]
 pub async fn my_membership() -> Result<Option<MembershipInfo>, ServerFnError> {
   #[cfg(feature = "server")]
@@ -1596,10 +1610,25 @@ pub async fn my_membership() -> Result<Option<MembershipInfo>, ServerFnError> {
     let db = open_db().await?;
     let now = chrono::Utc::now().fixed_offset();
     Ok(membership::Entity::find_by_id(user.id).one(&db).await.ok().flatten().map(|m| {
+      let has_billing_portal = {
+        #[cfg(feature = "payments")]
+        {
+          creem_portal_customer_id_for_row(Some(&m)).is_ok()
+            && module_payment::creem::config().is_some()
+        }
+        #[cfg(not(feature = "payments"))]
+        {
+          false
+        }
+      };
       MembershipInfo {
         active: m.tier == "pro" && m.expires_at > now,
         tier: m.tier,
         expires_at: m.expires_at.to_rfc3339(),
+        source: m.source,
+        plan_id: m.plan_id,
+        subscription_status: m.subscription_status,
+        has_billing_portal,
       }
     }))
   }
@@ -1643,6 +1672,9 @@ pub async fn list_memberships() -> Result<Vec<MembershipAdminInfo>, ServerFnErro
           active: m.tier == "pro" && m.expires_at > now,
           tier: m.tier,
           expires_at: m.expires_at.to_rfc3339(),
+          source: m.source,
+          plan_id: m.plan_id,
+          subscription_status: m.subscription_status,
         })
         .collect(),
     )
@@ -1769,6 +1801,8 @@ pub struct AdminCommerceOverview {
   pub pending_order_count: i64,
   pub refunded_order_count: i64,
   pub course_paid_count: i64,
+  #[serde(default)]
+  pub membership_paid_count: i64,
   pub tip_paid_count: i64,
   pub revenue_by_currency: Vec<CurrencyRevenue>,
   pub revenue_30d_by_currency: Vec<CurrencyRevenue>,
@@ -1794,6 +1828,7 @@ pub(crate) struct OrderDashboardMetrics {
   pub pending_order_count: i64,
   pub refunded_order_count: i64,
   pub course_paid_count: i64,
+  pub membership_paid_count: i64,
   pub tip_paid_count: i64,
   pub revenue_by_currency: Vec<CurrencyRevenue>,
   pub revenue_30d_by_currency: Vec<CurrencyRevenue>,
@@ -1821,6 +1856,7 @@ pub(crate) fn summarize_orders_for_dashboard(
   let mut pending_order_count = 0_i64;
   let mut refunded_order_count = 0_i64;
   let mut course_paid_count = 0_i64;
+  let mut membership_paid_count = 0_i64;
   let mut tip_paid_count = 0_i64;
 
   let mut total_by_cur: BTreeMap<String, CurrencyRevenue> = BTreeMap::new();
@@ -1843,6 +1879,7 @@ pub(crate) fn summarize_orders_for_dashboard(
         paid_order_count += 1;
         match r.product_kind.as_str() {
           "course" => course_paid_count += 1,
+          "membership" => membership_paid_count += 1,
           "tip" => tip_paid_count += 1,
           _ => {}
         }
@@ -1903,6 +1940,7 @@ pub(crate) fn summarize_orders_for_dashboard(
     pending_order_count,
     refunded_order_count,
     course_paid_count,
+    membership_paid_count,
     tip_paid_count,
     revenue_by_currency,
     revenue_30d_by_currency,
@@ -1995,6 +2033,7 @@ pub async fn admin_commerce_overview() -> Result<AdminCommerceOverview, ServerFn
       pending_order_count: summary.pending_order_count,
       refunded_order_count: summary.refunded_order_count,
       course_paid_count: summary.course_paid_count,
+      membership_paid_count: summary.membership_paid_count,
       tip_paid_count: summary.tip_paid_count,
       revenue_by_currency: summary.revenue_by_currency,
       revenue_30d_by_currency: summary.revenue_30d_by_currency,
@@ -2086,21 +2125,396 @@ fn known_kind(o: &app_core::entities::order::Model) -> Option<crate::product::Pr
   kind
 }
 
-/// server-only：付款成功后的发货（三个回调与对账共用，须幂等）。课程写权益，
-/// 打赏不发货；不认识的种类返回错误，网关会重试并留下 pay_audit 记录。
+/// server-only：纯会员状态快照（供预付时长叠加、Creem 周期订阅生命周期转移与退款扣减单测复用）。
+#[cfg(all(feature = "server", feature = "payments"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MembershipState {
+  pub tier: String,
+  pub expires_at: chrono::DateTime<chrono::FixedOffset>,
+  pub source: String,
+  pub plan_id: Option<String>,
+  pub provider: Option<String>,
+  pub provider_customer_id: Option<String>,
+  pub provider_subscription_id: Option<String>,
+  pub subscription_status: Option<String>,
+}
+
+#[cfg(all(feature = "server", feature = "payments"))]
+impl From<&app_core::entities::membership::Model> for MembershipState {
+  fn from(m: &app_core::entities::membership::Model) -> Self {
+    Self {
+      tier: m.tier.clone(),
+      expires_at: m.expires_at,
+      source: m.source.clone(),
+      plan_id: m.plan_id.clone(),
+      provider: m.provider.clone(),
+      provider_customer_id: m.provider_customer_id.clone(),
+      provider_subscription_id: m.provider_subscription_id.clone(),
+      subscription_status: m.subscription_status.clone(),
+    }
+  }
+}
+
+/// 预付时长卡到期时间计算：`max(now, existing) + duration_days`。
+#[cfg(all(feature = "server", feature = "payments"))]
+pub(crate) fn compute_prepaid_expiry(
+  existing_expires_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+  now: chrono::DateTime<chrono::FixedOffset>,
+  duration_days: i64,
+) -> Result<chrono::DateTime<chrono::FixedOffset>, String> {
+  if !(1..=36_500).contains(&duration_days) {
+    return Err(format!("invalid membership duration_days: {duration_days}"));
+  }
+  let base = match existing_expires_at {
+    Some(ex) if ex > now => ex,
+    _ => now,
+  };
+  base
+    .checked_add_signed(chrono::Duration::days(duration_days))
+    .ok_or_else(|| "membership expiry overflow".to_string())
+}
+
+/// 周期订阅到期时间计算：`MAX(existing, period_end)`，确保首单 `checkout.completed` + `subscription.paid`
+/// 双事件、重放与乱序投递均 100% 幂等且绝不缩短已有更长有效期。
+#[cfg(all(feature = "server", feature = "payments"))]
+pub(crate) fn compute_subscription_expiry(
+  existing_expires_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+  period_end: Option<chrono::DateTime<chrono::FixedOffset>>,
+  fallback_days: i64,
+  now: chrono::DateTime<chrono::FixedOffset>,
+) -> chrono::DateTime<chrono::FixedOffset> {
+  let days = fallback_days.clamp(1, 36_500);
+  let candidate = period_end
+    .unwrap_or_else(|| now.checked_add_signed(chrono::Duration::days(days)).unwrap_or(now));
+  match existing_expires_at {
+    Some(ex) if ex > candidate => ex,
+    _ => candidate,
+  }
+}
+
+/// 预付时长卡全额退款扣减：仅对 `source == "purchase"` 扣减本次退款套餐时长，绝不误伤 `admin_grant` 或叠加的其它预付时长。
+#[cfg(all(feature = "server", feature = "payments"))]
+pub(crate) fn compute_prepaid_refund_expiry(
+  existing_source: &str,
+  existing_expires_at: chrono::DateTime<chrono::FixedOffset>,
+  refunded_days: Option<i64>,
+  now: chrono::DateTime<chrono::FixedOffset>,
+) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+  if existing_source != "purchase" {
+    return None;
+  }
+  let next = match refunded_days.filter(|d| (1..=36_500).contains(d)) {
+    Some(days) => {
+      existing_expires_at.checked_sub_signed(chrono::Duration::days(days)).unwrap_or(now)
+    }
+    None => existing_expires_at.min(now),
+  };
+  Some(next)
+}
+
+/// 判断用户当前是否已存在有效且处于自动续费周期中的 Creem 订阅（用于阻止重复扣款下单）。
+#[cfg(all(feature = "server", feature = "payments"))]
+pub(crate) fn has_active_creem_subscription(
+  m: &app_core::entities::membership::Model,
+  now: chrono::DateTime<chrono::FixedOffset>,
+) -> bool {
+  m.source == "creem_subscription"
+    && m.provider.as_deref() == Some("creem")
+    && m.expires_at > now
+    && matches!(m.subscription_status.as_deref(), Some("active" | "trialing" | "past_due"))
+}
+
+/// 校验本人会员行是否具备可用的 Creem Customer Billing Portal 凭据（严禁接受客户端传入的 `customer_id`）。
+#[cfg(all(feature = "server", feature = "payments"))]
+pub(crate) fn creem_portal_customer_id_for_row(
+  row: Option<&app_core::entities::membership::Model>,
+) -> Result<&str, &'static str> {
+  let Some(m) = row else {
+    return Err("pay.err.no_portal");
+  };
+  if m.provider.as_deref() != Some("creem") {
+    return Err("pay.err.no_portal");
+  }
+  m.provider_customer_id
+    .as_deref()
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .ok_or("pay.err.no_portal")
+}
+
+/// Creem `subscription.*` 生命周期状态转移结果。
+#[cfg(all(feature = "server", feature = "payments"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SubscriptionTransition {
+  /// 忽略（例如旧订阅取消事件不覆盖新订阅，或无记录的终止事件）。
+  Ignore,
+  /// 写入/更新会员状态。
+  Upsert(MembershipState),
+}
+
+/// 纯函数状态机：将 Creem `subscription.*` 事件映射到下一份 `memberships` 状态。
+#[cfg(all(feature = "server", feature = "payments"))]
+pub(crate) fn apply_subscription_event_state(
+  existing: Option<&MembershipState>,
+  ev: &module_payment::creem::CreemSubscriptionEvent,
+  fallback_plan: Option<(&str, i64)>,
+  now: chrono::DateTime<chrono::FixedOffset>,
+) -> SubscriptionTransition {
+  use module_payment::creem::CreemSubscriptionEventKind as Kind;
+
+  let same_sub = existing
+    .is_some_and(|ex| ex.provider_subscription_id.as_deref() == Some(ev.subscription_id.as_str()));
+  let fallback_days = fallback_plan.map(|(_, d)| d).unwrap_or(30).max(1);
+  let resolved_plan_id = ev
+    .metadata_plan_id
+    .clone()
+    .or_else(|| fallback_plan.map(|(id, _)| id.to_string()))
+    .or_else(|| existing.and_then(|ex| ex.plan_id.clone()));
+  let resolved_customer_id =
+    ev.customer_id.clone().or_else(|| existing.and_then(|ex| ex.provider_customer_id.clone()));
+
+  match ev.kind {
+    Kind::Paid | Kind::Active | Kind::Trialing => {
+      let existing_exp = existing.map(|ex| ex.expires_at);
+      let next_exp =
+        compute_subscription_expiry(existing_exp, ev.current_period_end, fallback_days, now);
+      let source = match existing {
+        Some(ex) if ex.source == "admin_grant" && ex.expires_at > next_exp => {
+          "admin_grant".to_string()
+        }
+        _ => "creem_subscription".to_string(),
+      };
+      SubscriptionTransition::Upsert(MembershipState {
+        tier: "pro".to_string(),
+        expires_at: next_exp,
+        source,
+        plan_id: resolved_plan_id,
+        provider: Some("creem".to_string()),
+        provider_customer_id: resolved_customer_id,
+        provider_subscription_id: Some(ev.subscription_id.clone()),
+        subscription_status: Some(ev.status.clone()),
+      })
+    }
+    Kind::Update => {
+      if let Some(ex) = existing {
+        if ex.provider_subscription_id.is_some() && !same_sub {
+          return SubscriptionTransition::Ignore;
+        }
+      }
+      let next_exp = match (existing.map(|ex| ex.expires_at), ev.current_period_end) {
+        (Some(ex), Some(pe)) => ex.max(pe),
+        (Some(ex), None) => ex,
+        (None, Some(pe)) => pe,
+        (None, None) => return SubscriptionTransition::Ignore,
+      };
+      let source =
+        existing.map(|ex| ex.source.clone()).unwrap_or_else(|| "creem_subscription".into());
+      SubscriptionTransition::Upsert(MembershipState {
+        tier: "pro".to_string(),
+        expires_at: next_exp,
+        source,
+        plan_id: resolved_plan_id,
+        provider: Some("creem".to_string()),
+        provider_customer_id: resolved_customer_id,
+        provider_subscription_id: Some(ev.subscription_id.clone()),
+        subscription_status: Some(ev.status.clone()),
+      })
+    }
+    Kind::ScheduledCancel | Kind::PastDue => {
+      if let Some(ex) = existing {
+        if ex.provider_subscription_id.is_some() && !same_sub {
+          return SubscriptionTransition::Ignore;
+        }
+      }
+      // 宽限期内保留已付周期的访问权限，不缩短 expires_at。
+      let next_exp = match (existing.map(|ex| ex.expires_at), ev.current_period_end) {
+        (Some(ex), Some(pe)) => ex.max(pe),
+        (Some(ex), None) => ex,
+        (None, Some(pe)) => pe,
+        (None, None) => return SubscriptionTransition::Ignore,
+      };
+      let source =
+        existing.map(|ex| ex.source.clone()).unwrap_or_else(|| "creem_subscription".into());
+      SubscriptionTransition::Upsert(MembershipState {
+        tier: "pro".to_string(),
+        expires_at: next_exp,
+        source,
+        plan_id: resolved_plan_id,
+        provider: Some("creem".to_string()),
+        provider_customer_id: resolved_customer_id,
+        provider_subscription_id: Some(ev.subscription_id.clone()),
+        subscription_status: Some(ev.status.clone()),
+      })
+    }
+    Kind::Canceled | Kind::Expired | Kind::Unpaid | Kind::Paused => {
+      let Some(ex) = existing else {
+        return SubscriptionTransition::Ignore;
+      };
+      // 仅当匹配的订阅 ID 才更新；绝不误杀另一条活跃订阅、admin_grant 或无关预付卡。
+      if !same_sub {
+        return SubscriptionTransition::Ignore;
+      }
+      let next_exp =
+        if ex.source == "creem_subscription" { ex.expires_at.min(now) } else { ex.expires_at };
+      SubscriptionTransition::Upsert(MembershipState {
+        tier: ex.tier.clone(),
+        expires_at: next_exp,
+        source: ex.source.clone(),
+        plan_id: resolved_plan_id,
+        provider: ex.provider.clone().or_else(|| Some("creem".to_string())),
+        provider_customer_id: resolved_customer_id,
+        provider_subscription_id: ex.provider_subscription_id.clone(),
+        subscription_status: Some(ev.status.clone()),
+      })
+    }
+  }
+}
+
+/// server-only：将计算后的 [`MembershipState`] 幂等写入 `memberships` 表。
+#[cfg(all(feature = "server", feature = "payments"))]
+async fn upsert_membership_state<C: sea_orm::ConnectionTrait>(
+  db: &C,
+  user_id: i32,
+  state: MembershipState,
+  now: chrono::DateTime<chrono::FixedOffset>,
+) -> Result<(), String> {
+  use app_core::entities::membership;
+  use sea_orm::{sea_query::OnConflict, ActiveValue::Set, EntityTrait};
+
+  let am = membership::ActiveModel {
+    user_id: Set(user_id),
+    tier: Set(state.tier),
+    expires_at: Set(state.expires_at),
+    source: Set(state.source),
+    updated_at: Set(now),
+    plan_id: Set(state.plan_id),
+    provider: Set(state.provider),
+    provider_customer_id: Set(state.provider_customer_id),
+    provider_subscription_id: Set(state.provider_subscription_id),
+    subscription_status: Set(state.subscription_status),
+  };
+  membership::Entity::insert(am)
+    .on_conflict(
+      OnConflict::column(membership::Column::UserId)
+        .update_columns([
+          membership::Column::Tier,
+          membership::Column::ExpiresAt,
+          membership::Column::Source,
+          membership::Column::UpdatedAt,
+          membership::Column::PlanId,
+          membership::Column::Provider,
+          membership::Column::ProviderCustomerId,
+          membership::Column::ProviderSubscriptionId,
+          membership::Column::SubscriptionStatus,
+        ])
+        .to_owned(),
+    )
+    .exec(db)
+    .await
+    .map_err(|e| e.to_string())?;
+  Ok(())
+}
+
+/// server-only：付款成功后的发货（全部回调与对账共用，须幂等）。
+/// - `course`：写 `entitlements`；
+/// - `membership`：预付时长卡叠加天数，Creem 周期订阅按 `MAX(existing, period_end)` 绑定客户/订阅元数据；
+/// - `tip`：不发货。
 #[cfg(all(feature = "server", feature = "payments"))]
 async fn deliver<C: sea_orm::ConnectionTrait>(
   db: &C,
   order: module_payment::pipeline::OrderSnapshot,
 ) -> Result<(), String> {
+  deliver_with_context(db, order, None).await
+}
+
+#[cfg(all(feature = "server", feature = "payments"))]
+async fn deliver_with_context<C: sea_orm::ConnectionTrait>(
+  db: &C,
+  order: module_payment::pipeline::OrderSnapshot,
+  creem_ctx: Option<&module_payment::creem::CreemCheckoutContext>,
+) -> Result<(), String> {
+  use app_core::entities::membership;
+  use sea_orm::EntityTrait;
+
   let kind = crate::product::ProductKind::parse(&order.product_kind)
     .ok_or_else(|| format!("unknown product kind {}", order.product_kind))?;
-  if !kind.grants_entitlement() {
-    return Ok(());
+  match kind {
+    crate::product::ProductKind::Course => {
+      grant_entitlement_internal(db, order.user_id, order.product_ref, "purchase")
+        .await
+        .map_err(|e| e.to_string())
+    }
+    crate::product::ProductKind::Tip => Ok(()),
+    crate::product::ProductKind::Membership => {
+      let now = chrono::Utc::now().fixed_offset();
+      let site = app_core::settings::SiteConfig::active();
+      let plan = site.membership.find_plan_any(&order.product_ref);
+      let existing =
+        membership::Entity::find_by_id(order.user_id).one(db).await.map_err(|e| e.to_string())?;
+
+      let is_creem_recurring = order.provider == "creem"
+        && (creem_ctx.is_some_and(|c| c.is_recurring) || plan.is_some_and(|p| p.is_recurring()));
+
+      let next_state = if is_creem_recurring {
+        let fallback_days = plan.map(|p| p.duration_days).filter(|&d| d > 0).unwrap_or(30);
+        let next_exp = compute_subscription_expiry(
+          existing.as_ref().map(|m| m.expires_at),
+          creem_ctx.and_then(|c| c.current_period_end),
+          fallback_days,
+          now,
+        );
+        let source = match existing.as_ref() {
+          Some(ex) if ex.source == "admin_grant" && ex.expires_at > next_exp => {
+            "admin_grant".to_string()
+          }
+          _ => "creem_subscription".to_string(),
+        };
+        MembershipState {
+          tier: "pro".to_string(),
+          expires_at: next_exp,
+          source,
+          plan_id: Some(order.product_ref),
+          provider: Some("creem".to_string()),
+          provider_customer_id: creem_ctx
+            .and_then(|c| c.customer_id.clone())
+            .or_else(|| existing.as_ref().and_then(|m| m.provider_customer_id.clone())),
+          provider_subscription_id: creem_ctx
+            .and_then(|c| c.subscription_id.clone())
+            .or_else(|| existing.as_ref().and_then(|m| m.provider_subscription_id.clone())),
+          subscription_status: creem_ctx
+            .and_then(|c| c.subscription_status.clone())
+            .or_else(|| Some("active".to_string())),
+        }
+      } else {
+        let plan = plan.ok_or_else(|| {
+          format!("unknown membership plan {} for prepaid order", order.product_ref)
+        })?;
+        let next_exp =
+          compute_prepaid_expiry(existing.as_ref().map(|m| m.expires_at), now, plan.duration_days)?;
+        let customer_id = if order.provider == "creem" {
+          creem_ctx
+            .and_then(|c| c.customer_id.clone())
+            .or_else(|| existing.as_ref().and_then(|m| m.provider_customer_id.clone()))
+        } else {
+          existing.as_ref().and_then(|m| m.provider_customer_id.clone())
+        };
+        MembershipState {
+          tier: "pro".to_string(),
+          expires_at: next_exp,
+          source: "purchase".to_string(),
+          plan_id: Some(order.product_ref),
+          provider: Some(order.provider),
+          provider_customer_id: customer_id,
+          provider_subscription_id: existing
+            .as_ref()
+            .and_then(|m| m.provider_subscription_id.clone()),
+          subscription_status: existing.as_ref().and_then(|m| m.subscription_status.clone()),
+        }
+      };
+
+      upsert_membership_state(db, order.user_id, next_state, now).await
+    }
   }
-  grant_entitlement_internal(db, order.user_id, order.product_ref, "purchase")
-    .await
-    .map_err(|e| e.to_string())
 }
 
 /// [M6] 在单个数据库事务内原子完成 `claim_paid` 与业务发货：
@@ -2109,6 +2523,15 @@ async fn deliver<C: sea_orm::ConnectionTrait>(
 async fn process_payment_atomically(
   db: &sea_orm::DatabaseConnection,
   event: &module_payment::PaymentEvent,
+) -> module_payment::pipeline::NotifyOutcome {
+  process_payment_atomically_with_context(db, event, None).await
+}
+
+#[cfg(all(feature = "server", feature = "payments"))]
+async fn process_payment_atomically_with_context(
+  db: &sea_orm::DatabaseConnection,
+  event: &module_payment::PaymentEvent,
+  creem_ctx: Option<&module_payment::creem::CreemCheckoutContext>,
 ) -> module_payment::pipeline::NotifyOutcome {
   use module_payment::pipeline;
   use sea_orm::TransactionTrait;
@@ -2120,7 +2543,9 @@ async fn process_payment_atomically(
       return pipeline::NotifyOutcome::Failed("db");
     }
   };
-  let outcome = pipeline::process_event(&txn, event, |order| deliver(&txn, order)).await;
+  let outcome =
+    pipeline::process_event(&txn, event, |order| deliver_with_context(&txn, order, creem_ctx))
+      .await;
   if !outcome.is_ok() {
     return outcome;
   }
@@ -2133,37 +2558,75 @@ async fn process_payment_atomically(
   }
 }
 
-/// server-only：钱已退回买家后的落库（管理员退款与 Stripe 退款 / 拒付回调共用）：
-/// 条件 UPDATE `paid → refunded`，课程订单再撤销 `source=purchase` 的权益
-/// （admin_grant 等其它来源不动；打赏没发过货）。重复调用无副作用。
-/// 返回是否撤销了权益（供日志）。
+/// server-only：钱已退回买家后的落库（管理员退款与 Stripe / Creem 退款 / 拒付回调共用）：
+/// 条件 UPDATE `paid → refunded`；
+/// - 课程订单撤销 `source=purchase` 的权益；
+/// - 会员预付卡仅扣减当次退款套餐时长（不误伤 `admin_grant` 或其它叠加时长）；
+/// - 会员 Creem 订阅退款按需终止订阅；
+/// - 打赏无权益变动。
+///
+/// 重复调用无副作用。返回是否触发了权益/会员回收（供日志）。
 #[cfg(all(feature = "server", feature = "payments"))]
 async fn mark_refunded(
   db: &sea_orm::DatabaseConnection,
   row: &app_core::entities::order::Model,
 ) -> Result<bool, String> {
-  use app_core::entities::{entitlement, order};
+  use app_core::entities::{entitlement, membership, order};
   use sea_orm::sea_query::Expr;
-  use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
-  order::Entity::update_many()
+  use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
+
+  let res = order::Entity::update_many()
     .col_expr(order::Column::Status, Expr::value("refunded"))
     .filter(order::Column::OutTradeNo.eq(&row.out_trade_no))
     .filter(order::Column::Status.eq("paid"))
     .exec(db)
     .await
     .map_err(|e| e.to_string())?;
-  let revoke =
-    crate::product::ProductKind::parse(&row.product_kind).is_some_and(|k| k.grants_entitlement());
-  if revoke {
-    entitlement::Entity::delete_many()
-      .filter(entitlement::Column::UserId.eq(row.user_id))
-      .filter(entitlement::Column::CourseSlug.eq(row.product_ref.clone()))
-      .filter(entitlement::Column::Source.eq("purchase"))
-      .exec(db)
-      .await
-      .map_err(|e| e.to_string())?;
+  // 已退款的重复调用不重复扣减会员时长（幂等）。
+  if res.rows_affected == 0 {
+    return Ok(false);
   }
-  Ok(revoke)
+  match crate::product::ProductKind::parse(&row.product_kind) {
+    Some(crate::product::ProductKind::Course) => {
+      entitlement::Entity::delete_many()
+        .filter(entitlement::Column::UserId.eq(row.user_id))
+        .filter(entitlement::Column::CourseSlug.eq(row.product_ref.clone()))
+        .filter(entitlement::Column::Source.eq("purchase"))
+        .exec(db)
+        .await
+        .map_err(|e| e.to_string())?;
+      Ok(true)
+    }
+    Some(crate::product::ProductKind::Membership) => {
+      let now = chrono::Utc::now().fixed_offset();
+      let Some(m) =
+        membership::Entity::find_by_id(row.user_id).one(db).await.map_err(|e| e.to_string())?
+      else {
+        return Ok(false);
+      };
+      if m.source == "purchase" {
+        let site = app_core::settings::SiteConfig::active();
+        let days = site.membership.find_plan_any(&row.product_ref).map(|p| p.duration_days);
+        if let Some(next_exp) = compute_prepaid_refund_expiry(&m.source, m.expires_at, days, now) {
+          let mut am: membership::ActiveModel = m.into();
+          am.expires_at = Set(next_exp);
+          am.updated_at = Set(now);
+          membership::Entity::update(am).exec(db).await.map_err(|e| e.to_string())?;
+          return Ok(true);
+        }
+      } else if m.source == "creem_subscription" && row.provider == "creem" {
+        let next_exp = m.expires_at.min(now);
+        let mut am: membership::ActiveModel = m.into();
+        am.expires_at = Set(next_exp);
+        am.subscription_status = Set(Some("canceled".to_string()));
+        am.updated_at = Set(now);
+        membership::Entity::update(am).exec(db).await.map_err(|e| e.to_string())?;
+        return Ok(true);
+      }
+      Ok(false)
+    }
+    _ => Ok(false),
+  }
 }
 
 /// server-only：把 PayError 展开为用户可读错误（取内层文案，与重构前
@@ -2212,7 +2675,7 @@ async fn checkout_preamble(
   Ok((user, region))
 }
 
-/// server-only：一张待付订单的内容（课程与打赏的下单入口各自算好后交给 [`start_payment`]）。
+/// server-only：一张待付订单的内容（课程、会员与打赏的下单入口各自算好后交给 [`start_payment`]）。
 #[cfg(all(feature = "server", feature = "payments"))]
 struct Checkout {
   user_id: i32,
@@ -2225,6 +2688,23 @@ struct Checkout {
   scene: String,
   return_path: String,
   provider_product_id: Option<String>,
+  metadata: std::collections::BTreeMap<String, String>,
+}
+
+/// server-only：查询用户已绑定的邮箱身份（用于 Creem 托管收银台预填 `customer.email`）。
+#[cfg(all(feature = "server", feature = "payments"))]
+async fn user_email_for_checkout(db: &sea_orm::DatabaseConnection, user_id: i32) -> Option<String> {
+  use app_core::entities::user_identity;
+  use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+  user_identity::Entity::find()
+    .filter(user_identity::Column::UserId.eq(user_id))
+    .filter(user_identity::Column::Provider.eq(app_core::auth::EMAIL_PROVIDER_ID))
+    .one(db)
+    .await
+    .ok()
+    .flatten()
+    .map(|row| row.provider_uid)
+    .filter(|e| !e.trim().is_empty() && e.contains('@'))
 }
 
 /// server-only：建 pending 订单，再经 PaymentProvider + host 执行器生成支付凭据（PM4）。
@@ -2257,6 +2737,8 @@ async fn start_payment(
   };
   order::Entity::insert(am).exec(db).await.map_err(|e| ServerFnError::new(e.to_string()))?;
 
+  let customer_email =
+    if c.provider == "creem" { user_email_for_checkout(db, c.user_id).await } else { None };
   let pay_req = PayOrderRequest {
     out_trade_no: out_trade_no.clone(),
     subject: c.subject,
@@ -2268,8 +2750,8 @@ async fn start_payment(
     client_ip: None,
     return_path: c.return_path,
     provider_product_id: c.provider_product_id,
-    metadata: Default::default(),
-    customer_email: None,
+    metadata: c.metadata,
+    customer_email,
   };
   let action = host::execute_order(gateway, &pay_req).await.map_err(pay_err)?;
   // kind 标签保持旧协议：二维码 → qrcode；微信 h5 → h5；其余跳转 → redirect。
@@ -2299,6 +2781,7 @@ pub async fn create_order(
   provider: String,
   scene: String,
   region: String,
+  return_path: Option<String>,
 ) -> Result<OrderInit, ServerFnError> {
   #[cfg(feature = "server")]
   {
@@ -2317,22 +2800,148 @@ pub async fn create_order(
     if has_entitlement(&db, user.id, &course_slug).await {
       return Err(ServerFnError::new("pay.err.owned".to_string()));
     }
+    let course_prefix = format!("/course/{course_slug}");
+    let safe_return = return_path
+      .as_deref()
+      .and_then(module_payment::sanitize_return_path)
+      .filter(|p| *p == course_prefix || p.starts_with(&format!("{course_prefix}/")))
+      .unwrap_or(&course_prefix)
+      .to_string();
+    let mut metadata = std::collections::BTreeMap::new();
+    metadata.insert("user_id".to_string(), user.id.to_string());
+    metadata.insert("product_kind".to_string(), "course".to_string());
+    metadata.insert("course_slug".to_string(), course_slug.clone());
     let checkout = Checkout {
       user_id: user.id,
       kind: crate::product::ProductKind::Course,
-      return_path: format!("/course/{course_slug}"),
+      return_path: safe_return,
       product_ref: course_slug,
       subject: course.title,
       price,
       provider,
       scene,
       provider_product_id: course.creem_product_id,
+      metadata,
     };
     start_payment(&db, gateway.as_ref(), checkout).await
   }
   #[cfg(not(feature = "server"))]
   {
-    let _ = (course_slug, provider, scene, region);
+    let _ = (course_slug, provider, scene, region, return_path);
+    Err(ServerFnError::new("server only".to_string()))
+  }
+}
+
+/// 创建 Pro 会员购买/订阅订单（M6 + §17）：
+/// - `one_time` 预付时长卡：支持微信 / 支付宝 / Stripe / Creem；
+/// - `recurring` 周期订阅：仅允许 Creem 专用 `creem_product_id`，且阻止已有活跃订阅用户重复开通。
+#[cfg(feature = "payments")]
+#[post("/api/orders/membership")]
+pub async fn create_membership_order(
+  plan_id: String,
+  provider: String,
+  scene: String,
+  region: String,
+  return_path: String,
+) -> Result<OrderInit, ServerFnError> {
+  #[cfg(feature = "server")]
+  {
+    use app_core::entities::membership;
+    use app_core::i18n::Language;
+    use sea_orm::EntityTrait;
+
+    let (user, region) = checkout_preamble(&scene, &region).await?;
+    let site = app_core::settings::SiteConfig::active();
+    let plan = site
+      .membership
+      .find_plan(&plan_id)
+      .ok_or_else(|| ServerFnError::new("pay.err.no_plan".to_string()))?;
+    if !crate::product::ProductKind::Membership.allows_provider(&provider) {
+      return Err(ServerFnError::new("pay.err.bad_request".to_string()));
+    }
+    if plan.is_recurring() && (provider != "creem" || plan.creem_product_id_or_none().is_none()) {
+      return Err(ServerFnError::new("pay.err.bad_request".to_string()));
+    }
+    let pricing = crate::pricing::Pricing {
+      price: plan.price,
+      currency: plan.currency.clone(),
+      price_usd: plan.price_usd,
+    };
+    let price =
+      pricing.quote(&provider, region).map_err(|key| ServerFnError::new(key.to_string()))?;
+    let gateway = module_payment::host::from_env(&provider).map_err(pay_err)?;
+    let db = open_db().await?;
+    if plan.is_recurring() {
+      let now = chrono::Utc::now().fixed_offset();
+      if let Some(existing) = membership::Entity::find_by_id(user.id)
+        .one(&db)
+        .await
+        .map_err(|e| ServerFnError::new(e.to_string()))?
+      {
+        if has_active_creem_subscription(&existing, now) {
+          return Err(ServerFnError::new("pay.err.already_subscribed".to_string()));
+        }
+      }
+    }
+    let safe_return =
+      module_payment::sanitize_return_path(&return_path).unwrap_or("/pricing").to_string();
+    let subject = match region {
+      crate::pricing::Region::Mainland => plan.name_for(Language::Zh).to_string(),
+      crate::pricing::Region::Overseas => plan.name_for(Language::En).to_string(),
+    };
+    let mut metadata = std::collections::BTreeMap::new();
+    metadata.insert("user_id".to_string(), user.id.to_string());
+    metadata.insert("product_kind".to_string(), "membership".to_string());
+    metadata.insert("plan_id".to_string(), plan.id.clone());
+    metadata.insert(
+      "billing_mode".to_string(),
+      if plan.is_recurring() { "recurring" } else { "one_time" }.to_string(),
+    );
+    let checkout = Checkout {
+      user_id: user.id,
+      kind: crate::product::ProductKind::Membership,
+      return_path: safe_return,
+      product_ref: plan.id.clone(),
+      subject,
+      price,
+      provider,
+      scene,
+      provider_product_id: plan.creem_product_id_or_none().map(str::to_string),
+      metadata,
+    };
+    start_payment(&db, gateway.as_ref(), checkout).await
+  }
+  #[cfg(not(feature = "server"))]
+  {
+    let _ = (plan_id, provider, scene, region, return_path);
+    Err(ServerFnError::new("server only".to_string()))
+  }
+}
+
+/// 生成当前登录用户本人的 Creem Customer Billing Portal 一次性登录链接（严禁由客户端指定 `customer_id`）。
+#[cfg(feature = "payments")]
+#[post("/api/orders/creem/portal")]
+pub async fn create_creem_portal_link() -> Result<String, ServerFnError> {
+  #[cfg(feature = "server")]
+  {
+    use app_core::entities::membership;
+    use sea_orm::EntityTrait;
+
+    let user = app_core::session::require_session_verified()
+      .await
+      .map_err(|_| ServerFnError::new("pay.err.sign_in".to_string()))?;
+    let db = open_db().await?;
+    let row = membership::Entity::find_by_id(user.id)
+      .one(&db)
+      .await
+      .map_err(|e| ServerFnError::new(e.to_string()))?;
+    let customer_id = creem_portal_customer_id_for_row(row.as_ref())
+      .map_err(|key| ServerFnError::new(key.to_string()))?;
+    let provider = module_payment::creem::CreemProvider::from_env().map_err(pay_err)?;
+    module_payment::host::execute_creem_portal(&provider, customer_id).await.map_err(pay_err)
+  }
+  #[cfg(not(feature = "server"))]
+  {
     Err(ServerFnError::new("server only".to_string()))
   }
 }
@@ -2378,6 +2987,7 @@ pub async fn create_tip_order(
       provider,
       scene,
       provider_product_id: None,
+      metadata: std::collections::BTreeMap::new(),
     };
     start_payment(&db, gateway.as_ref(), checkout).await
   }
@@ -2804,6 +3414,24 @@ async fn handle_creem_notify_with(
   if let Some(order_id) = module_payment::creem::reversed_order_id(&event) {
     return provider_reversal("creem", &order_id, kind).await;
   }
+  if kind.starts_with("subscription.") {
+    let sub_ev = match module_payment::creem::parse_subscription_event(&event) {
+      Ok(Some(ev)) => ev,
+      Ok(None) => return 200,
+      Err(e) => {
+        tracing::warn!(target: "pay_audit", error = %e, event_type = %kind, "creem subscription notify: parse failed");
+        return 400;
+      }
+    };
+    let db = match open_db().await {
+      Ok(db) => db,
+      Err(e) => {
+        tracing::error!(target: "pay_audit", error = %e, event_type = %kind, "creem subscription notify: database unavailable");
+        return 500;
+      }
+    };
+    return process_creem_subscription_event(&db, &sub_ev).await;
+  }
   if kind != "checkout.completed" {
     return 200;
   }
@@ -2818,6 +3446,7 @@ async fn handle_creem_notify_with(
     );
     return 200;
   }
+  let ctx = module_payment::creem::checkout_context(&event);
   let event = match provider.parse_notify(&NotifyPayload::Json(event)) {
     Ok(e) => e,
     Err(e) => {
@@ -2832,11 +3461,227 @@ async fn handle_creem_notify_with(
       return 500;
     }
   };
-  let outcome = process_payment_atomically(&db, &event).await;
+  let outcome = process_payment_atomically_with_context(&db, &event, Some(&ctx)).await;
   if outcome.is_ok() {
     200
   } else {
     500
+  }
+}
+
+/// 处理已验签的 Creem `subscription.*` 生命周期事件：
+/// 1. 依次按 `provider_subscription_id`、`metadata.out_trade_no`（乱序首单）、`metadata.user_id` 归属到站内用户；
+///    找不到归属（例如外链独立订阅）则记录日志返回 `200` 避免重试风暴；
+/// 2. 经纯状态机 [`apply_subscription_event_state`] 幂等更新 `memberships`；
+/// 3. 对 `subscription.paid` 的首单（乱序到达）认领初始 `orders` 行，对次月起续费按
+///    `out_trade_no = "CREEM_SUB_{last_transaction.id}"` 幂等入账供 `/me/orders` 与 `/admin` 营收看板统计。
+#[cfg(all(feature = "server", feature = "payments"))]
+async fn process_creem_subscription_event(
+  db: &sea_orm::DatabaseConnection,
+  ev: &module_payment::creem::CreemSubscriptionEvent,
+) -> u16 {
+  use app_core::entities::{membership, order, user as user_entity};
+  use module_payment::creem::CreemSubscriptionEventKind as Kind;
+  use sea_orm::sea_query::{Expr, OnConflict};
+  use sea_orm::{
+    ActiveValue::NotSet, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter, TransactionTrait,
+  };
+
+  let now = chrono::Utc::now().fixed_offset();
+  let txn = match db.begin().await {
+    Ok(t) => t,
+    Err(e) => {
+      tracing::error!(target: "pay_audit", error = %e, sub_id = %ev.subscription_id, "creem sub: begin txn failed");
+      return 500;
+    }
+  };
+
+  let existing_by_sub = match membership::Entity::find()
+    .filter(membership::Column::Provider.eq("creem"))
+    .filter(membership::Column::ProviderSubscriptionId.eq(&ev.subscription_id))
+    .one(&txn)
+    .await
+  {
+    Ok(row) => row,
+    Err(e) => {
+      tracing::error!(target: "pay_audit", error = %e, sub_id = %ev.subscription_id, "creem sub: lookup by sub_id failed");
+      return 500;
+    }
+  };
+
+  let mut resolved_plan_from_order: Option<String> = None;
+  let (user_id, existing_row) = if let Some(row) = existing_by_sub {
+    (row.user_id, Some(row))
+  } else {
+    let mut uid: Option<i32> = None;
+    if let Some(ref otn) = ev.metadata_out_trade_no {
+      match order::Entity::find()
+        .filter(order::Column::OutTradeNo.eq(otn))
+        .filter(order::Column::Provider.eq("creem"))
+        .filter(order::Column::ProductKind.eq("membership"))
+        .one(&txn)
+        .await
+      {
+        Ok(Some(ord)) => {
+          uid = Some(ord.user_id);
+          resolved_plan_from_order = Some(ord.product_ref);
+        }
+        Ok(None) => {}
+        Err(e) => {
+          tracing::error!(target: "pay_audit", error = %e, out_trade_no = %otn, "creem sub: lookup order failed");
+          return 500;
+        }
+      }
+    }
+    if uid.is_none() {
+      if let Some(meta_uid) = ev.metadata_user_id {
+        match user_entity::Entity::find_by_id(meta_uid).one(&txn).await {
+          Ok(Some(u)) => uid = Some(u.id),
+          Ok(None) => {}
+          Err(e) => {
+            tracing::error!(target: "pay_audit", error = %e, user_id = meta_uid, "creem sub: lookup user failed");
+            return 500;
+          }
+        }
+      }
+    }
+    let Some(user_id) = uid else {
+      tracing::info!(
+        target: "pay_audit",
+        provider = "creem",
+        sub_id = %ev.subscription_id,
+        status = %ev.status,
+        "creem sub: unmatched external subscription acknowledged"
+      );
+      return 200;
+    };
+    let existing = match membership::Entity::find_by_id(user_id).one(&txn).await {
+      Ok(row) => row,
+      Err(e) => {
+        tracing::error!(target: "pay_audit", error = %e, user_id, "creem sub: lookup membership by user failed");
+        return 500;
+      }
+    };
+    (user_id, existing)
+  };
+
+  let site = app_core::settings::SiteConfig::active();
+  let matched_plan = ev
+    .metadata_plan_id
+    .as_deref()
+    .or(resolved_plan_from_order.as_deref())
+    .and_then(|pid| site.membership.find_plan_any(pid))
+    .or_else(|| {
+      ev.product_id.as_deref().and_then(|pid| site.membership.find_plan_by_creem_product(pid))
+    });
+  let fallback_plan = matched_plan.map(|p| (p.id.as_str(), p.duration_days));
+  let existing_state = existing_row.as_ref().map(MembershipState::from);
+
+  let mut effective_plan_id = resolved_plan_from_order
+    .or_else(|| ev.metadata_plan_id.clone())
+    .or_else(|| fallback_plan.map(|(id, _)| id.to_string()))
+    .or_else(|| existing_row.as_ref().and_then(|r| r.plan_id.clone()))
+    .unwrap_or_else(|| "pro".to_string());
+
+  match apply_subscription_event_state(existing_state.as_ref(), ev, fallback_plan, now) {
+    SubscriptionTransition::Ignore => {}
+    SubscriptionTransition::Upsert(next) => {
+      if let Some(ref pid) = next.plan_id {
+        effective_plan_id = pid.clone();
+      }
+      if let Err(e) = upsert_membership_state(&txn, user_id, next, now).await {
+        tracing::error!(target: "pay_audit", error = %e, user_id, sub_id = %ev.subscription_id, "creem sub: upsert membership failed");
+        return 500;
+      }
+    }
+  }
+
+  if ev.kind == Kind::Paid {
+    if let Some(ref tx) = ev.last_transaction {
+      if tx.status == "paid" && tx.amount_cents > 0 {
+        let txn_key = tx.order_id.clone().unwrap_or_else(|| tx.id.clone());
+        let already_recorded = match order::Entity::find()
+          .filter(order::Column::Provider.eq("creem"))
+          .filter(order::Column::ProviderTxn.eq(&txn_key))
+          .one(&txn)
+          .await
+        {
+          Ok(opt) => opt.is_some(),
+          Err(e) => {
+            tracing::error!(target: "pay_audit", error = %e, txn_key = %txn_key, "creem sub: lookup renewal order failed");
+            return 500;
+          }
+        };
+        if !already_recorded {
+          let mut claimed_initial = false;
+          if let Some(ref otn) = ev.metadata_out_trade_no {
+            match order::Entity::update_many()
+              .col_expr(order::Column::Status, Expr::value("paid"))
+              .col_expr(order::Column::ProviderTxn, Expr::value(Some(txn_key.clone())))
+              .col_expr(order::Column::PaidAt, Expr::value(Some(now)))
+              .filter(order::Column::OutTradeNo.eq(otn))
+              .filter(order::Column::Provider.eq("creem"))
+              .filter(order::Column::ProductKind.eq("membership"))
+              .filter(order::Column::Amount.eq(tx.amount_cents))
+              .filter(order::Column::Status.is_in(["pending", "closed"]))
+              .exec(&txn)
+              .await
+            {
+              Ok(res) if res.rows_affected > 0 => claimed_initial = true,
+              Ok(_) => {}
+              Err(e) => {
+                tracing::error!(target: "pay_audit", error = %e, out_trade_no = %otn, "creem sub: claim initial order failed");
+                return 500;
+              }
+            }
+          }
+          if !claimed_initial {
+            let renewal_otn = format!("CREEM_SUB_{}", tx.id);
+            let renewal_am = order::ActiveModel {
+              id: NotSet,
+              out_trade_no: Set(renewal_otn),
+              user_id: Set(user_id),
+              product_kind: Set("membership".to_string()),
+              product_ref: Set(effective_plan_id),
+              provider: Set("creem".to_string()),
+              scene: Set("recurring".to_string()),
+              amount: Set(tx.amount_cents),
+              currency: Set(tx.currency.clone()),
+              status: Set("paid".to_string()),
+              provider_txn: Set(Some(txn_key)),
+              created_at: Set(now),
+              paid_at: Set(Some(now)),
+            };
+            if let Err(e) = order::Entity::insert(renewal_am)
+              .on_conflict(OnConflict::column(order::Column::OutTradeNo).do_nothing().to_owned())
+              .exec_without_returning(&txn)
+              .await
+            {
+              tracing::error!(target: "pay_audit", error = %e, tx_id = %tx.id, "creem sub: insert renewal order failed");
+              return 500;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  match txn.commit().await {
+    Ok(()) => {
+      tracing::info!(
+        target: "pay_audit",
+        provider = "creem",
+        user_id,
+        sub_id = %ev.subscription_id,
+        status = %ev.status,
+        "creem subscription event applied"
+      );
+      200
+    }
+    Err(e) => {
+      tracing::error!(target: "pay_audit", error = %e, user_id, sub_id = %ev.subscription_id, "creem sub: commit txn failed");
+      500
+    }
   }
 }
 
@@ -4342,6 +5187,15 @@ mod tests {
         created_at: ts("2026-12-21T08:00:00Z"),
         paid_at: Some(ts("2026-12-21T08:00:30Z")),
       },
+      // Paid membership USD today
+      OrderMetricRow {
+        status: "paid".into(),
+        product_kind: "membership".into(),
+        currency: "USD".into(),
+        amount: 900,
+        created_at: ts("2026-12-23T04:00:00Z"),
+        paid_at: Some(ts("2026-12-23T04:01:00Z")),
+      },
       // Paid course USD older than 30 days
       OrderMetricRow {
         status: "paid".into(),
@@ -4381,10 +5235,11 @@ mod tests {
     ];
 
     let summary = summarize_orders_for_dashboard(&rows, cutoff_30d, today);
-    assert_eq!(summary.paid_order_count, 3);
+    assert_eq!(summary.paid_order_count, 4);
     assert_eq!(summary.pending_order_count, 1);
     assert_eq!(summary.refunded_order_count, 1);
     assert_eq!(summary.course_paid_count, 2);
+    assert_eq!(summary.membership_paid_count, 1);
     assert_eq!(summary.tip_paid_count, 1);
 
     // Total revenue sorted CNY first, then USD
@@ -4393,20 +5248,23 @@ mod tests {
     assert_eq!(summary.revenue_by_currency[0].paid_cents, 10_400);
     assert_eq!(summary.revenue_by_currency[0].refunded_cents, 100);
     assert_eq!(summary.revenue_by_currency[1].currency, "USD");
-    assert_eq!(summary.revenue_by_currency[1].paid_cents, 1900);
+    assert_eq!(summary.revenue_by_currency[1].paid_cents, 2800);
 
-    // 30d window excludes the October USD order
-    assert_eq!(summary.revenue_30d_by_currency.len(), 1);
+    // 30d window excludes the October USD order but includes today's USD membership
+    assert_eq!(summary.revenue_30d_by_currency.len(), 2);
     assert_eq!(summary.revenue_30d_by_currency[0].currency, "CNY");
     assert_eq!(summary.revenue_30d_by_currency[0].paid_cents, 10_400);
     assert_eq!(summary.revenue_30d_by_currency[0].refunded_cents, 100);
+    assert_eq!(summary.revenue_30d_by_currency[1].currency, "USD");
+    assert_eq!(summary.revenue_30d_by_currency[1].paid_cents, 900);
 
     // 14 continuous daily buckets ending on today
     assert_eq!(summary.recent_daily.len(), 14);
     assert_eq!(summary.recent_daily.first().unwrap().day, "2026-12-10");
     assert_eq!(summary.recent_daily.last().unwrap().day, "2026-12-23");
-    assert_eq!(summary.recent_daily.last().unwrap().paid_count, 1);
+    assert_eq!(summary.recent_daily.last().unwrap().paid_count, 2);
     assert_eq!(summary.recent_daily.last().unwrap().cny_cents, 9900);
+    assert_eq!(summary.recent_daily.last().unwrap().usd_cents, 900);
     let dec21 = summary.recent_daily.iter().find(|d| d.day == "2026-12-21").unwrap();
     assert_eq!(dec21.paid_count, 1);
     assert_eq!(dec21.cny_cents, 500);
@@ -4439,16 +5297,211 @@ mod tests {
       "c5d9ac4fdf39e32c8f89413b3645a7158a58602e9603266d0a4b38885bb8e1e1";
     assert_eq!(handle_creem_notify_with(&provider, MISSING_CUR_SIG, MISSING_CUR_BODY).await, 400);
 
-    // Green: signed non-checkout event -> 200
-    const NON_CHECKOUT_BODY: &str =
-      r#"{"id":"evt_sub_1","eventType":"subscription.active","object":{"id":"sub_1"}}"#;
-    const NON_CHECKOUT_SIG: &str =
-      "a40b436d68f068693fc87c703cc7cef4a810b6807729ad5a678680ed355de411";
-    assert_eq!(handle_creem_notify_with(&provider, NON_CHECKOUT_SIG, NON_CHECKOUT_BODY).await, 200);
+    // Green: signed unhandled non-checkout/non-subscription event -> 200
+    const CREDITS_BODY: &str =
+      r#"{"id":"evt_cred_1","eventType":"credits.granted","object":{"id":"cct_1"}}"#;
+    const CREDITS_SIG: &str = "97b3d3c05608c623370d6c5001bd2060bfce3750945a762839f33cf6f2cc76b8";
+    assert_eq!(handle_creem_notify_with(&provider, CREDITS_SIG, CREDITS_BODY).await, 200);
+
+    // Red: signed malformed subscription.* missing object.id -> 400 (fails before DB)
+    const BROKEN_SUB_BODY: &str =
+      r#"{"id":"evt_sub_bad","eventType":"subscription.paid","object":{}}"#;
+    const BROKEN_SUB_SIG: &str = "d592891ab06ec33193e93894fc59f9d1bf53dfc2473619693eaef915e400e78f";
+    assert_eq!(handle_creem_notify_with(&provider, BROKEN_SUB_SIG, BROKEN_SUB_BODY).await, 400);
 
     // Red: signed malformed JSON -> 400
     const BAD_JSON_BODY: &str = "{not-json";
     const BAD_JSON_SIG: &str = "a53511db46590e6eea027d3c67e5ec538f69a9336130098b31e96ed4ab4e33ea";
     assert_eq!(handle_creem_notify_with(&provider, BAD_JSON_SIG, BAD_JSON_BODY).await, 400);
+  }
+
+  #[cfg(feature = "payments")]
+  #[test]
+  fn prepaid_expiry_and_refund_rollback_protect_stacked_passes_and_admin_grants() {
+    use chrono::DateTime;
+    let now = DateTime::parse_from_rfc3339("2027-01-02T00:00:00Z").unwrap();
+    let d30 = DateTime::parse_from_rfc3339("2027-02-01T00:00:00Z").unwrap();
+    let d60 = DateTime::parse_from_rfc3339("2027-03-03T00:00:00Z").unwrap();
+    let past = DateTime::parse_from_rfc3339("2026-12-01T00:00:00Z").unwrap();
+
+    // New member / expired member starts from now; active member stacks on existing expiry
+    assert_eq!(compute_prepaid_expiry(None, now, 30).unwrap(), d30);
+    assert_eq!(compute_prepaid_expiry(Some(past), now, 30).unwrap(), d30);
+    assert_eq!(compute_prepaid_expiry(Some(d30), now, 30).unwrap(), d60);
+    assert!(compute_prepaid_expiry(None, now, 0).is_err());
+
+    // Refunding one 30-day pass out of two stacked 30-day passes leaves 30 days intact
+    assert_eq!(compute_prepaid_refund_expiry("purchase", d60, Some(30), now), Some(d30));
+    // Refunding the only 30-day pass expires back to now
+    assert_eq!(compute_prepaid_refund_expiry("purchase", d30, Some(30), now), Some(now));
+    // Admin grant is NEVER deducted by prepaid refund logic
+    assert_eq!(compute_prepaid_refund_expiry("admin_grant", d60, Some(30), now), None);
+    assert_eq!(compute_prepaid_refund_expiry("creem_subscription", d60, Some(30), now), None);
+  }
+
+  #[cfg(feature = "payments")]
+  #[test]
+  fn creem_subscription_state_machine_is_idempotent_and_safe_across_all_events() {
+    use chrono::DateTime;
+    use module_payment::creem::{CreemSubscriptionEvent, CreemSubscriptionEventKind as Kind};
+
+    let now = DateTime::parse_from_rfc3339("2027-01-02T00:00:00Z").unwrap();
+    let p1 = DateTime::parse_from_rfc3339("2027-02-02T00:00:00Z").unwrap();
+    let p2 = DateTime::parse_from_rfc3339("2027-03-02T00:00:00Z").unwrap();
+    let long_admin = DateTime::parse_from_rfc3339("2028-01-02T00:00:00Z").unwrap();
+
+    let make_ev = |kind: Kind, sub_id: &str, period_end: Option<DateTime<chrono::FixedOffset>>| {
+      CreemSubscriptionEvent {
+        kind,
+        subscription_id: sub_id.to_string(),
+        customer_id: Some("cust_1".to_string()),
+        product_id: Some("prod_m".to_string()),
+        status: kind.effective_status(None).to_string(),
+        current_period_start: Some(now),
+        current_period_end: period_end,
+        metadata_user_id: Some(7),
+        metadata_out_trade_no: Some("RIE7".to_string()),
+        metadata_plan_id: Some("pro-monthly".to_string()),
+        last_transaction: None,
+      }
+    };
+
+    // 1. Initial subscription.paid grants access through p1
+    let SubscriptionTransition::Upsert(s1) = apply_subscription_event_state(
+      None,
+      &make_ev(Kind::Paid, "sub_1", Some(p1)),
+      Some(("pro-monthly", 30)),
+      now,
+    ) else {
+      panic!("expected upsert on initial paid");
+    };
+    assert_eq!(s1.expires_at, p1);
+    assert_eq!(s1.source, "creem_subscription");
+    assert_eq!(s1.provider_subscription_id.as_deref(), Some("sub_1"));
+    assert_eq!(s1.subscription_status.as_deref(), Some("active"));
+
+    // 2. Duplicate/replayed subscription.paid (or checkout.completed + subscription.paid double-fire) stays at p1 (NEVER p1+30d)
+    let SubscriptionTransition::Upsert(s1_dup) = apply_subscription_event_state(
+      Some(&s1),
+      &make_ev(Kind::Paid, "sub_1", Some(p1)),
+      Some(("pro-monthly", 30)),
+      now,
+    ) else {
+      panic!("expected upsert");
+    };
+    assert_eq!(s1_dup.expires_at, p1);
+
+    // 3. Renewal advances expiry to p2; out-of-order replay of p1 does NOT regress p2
+    let SubscriptionTransition::Upsert(s2) = apply_subscription_event_state(
+      Some(&s1),
+      &make_ev(Kind::Paid, "sub_1", Some(p2)),
+      Some(("pro-monthly", 30)),
+      now,
+    ) else {
+      panic!("expected renewal upsert");
+    };
+    assert_eq!(s2.expires_at, p2);
+    let SubscriptionTransition::Upsert(s2_ooo) = apply_subscription_event_state(
+      Some(&s2),
+      &make_ev(Kind::Active, "sub_1", Some(p1)),
+      Some(("pro-monthly", 30)),
+      now,
+    ) else {
+      panic!("expected ooo upsert");
+    };
+    assert_eq!(s2_ooo.expires_at, p2, "out-of-order older event must never shrink expiry");
+
+    // 4. scheduled_cancel and past_due preserve access through p2
+    for grace_kind in [Kind::ScheduledCancel, Kind::PastDue] {
+      let SubscriptionTransition::Upsert(sg) = apply_subscription_event_state(
+        Some(&s2),
+        &make_ev(grace_kind, "sub_1", Some(p2)),
+        None,
+        now,
+      ) else {
+        panic!("expected grace upsert");
+      };
+      assert_eq!(sg.expires_at, p2);
+      assert_eq!(sg.subscription_status.as_deref(), Some(grace_kind.effective_status(None)));
+    }
+
+    // 5. Red control: cancellation of a DIFFERENT subscription id is ignored (does not clobber active sub_1)
+    assert_eq!(
+      apply_subscription_event_state(
+        Some(&s2),
+        &make_ev(Kind::Canceled, "sub_old", Some(p1)),
+        None,
+        now
+      ),
+      SubscriptionTransition::Ignore
+    );
+
+    // 6. Terminal events on matching creem_subscription clamp expires_at to now
+    for term_kind in [Kind::Canceled, Kind::Expired, Kind::Unpaid, Kind::Paused] {
+      let SubscriptionTransition::Upsert(st) = apply_subscription_event_state(
+        Some(&s2),
+        &make_ev(term_kind, "sub_1", Some(p2)),
+        None,
+        now,
+      ) else {
+        panic!("expected terminal upsert");
+      };
+      assert_eq!(st.expires_at, now);
+      assert_eq!(st.subscription_status.as_deref(), Some(term_kind.effective_status(None)));
+    }
+
+    // 7. Admin grant protection: canceling a matched subscription when source == admin_grant keeps admin expires_at intact
+    let admin_state =
+      MembershipState { source: "admin_grant".to_string(), expires_at: long_admin, ..s2.clone() };
+    let SubscriptionTransition::Upsert(after_cancel_admin) = apply_subscription_event_state(
+      Some(&admin_state),
+      &make_ev(Kind::Canceled, "sub_1", Some(p2)),
+      None,
+      now,
+    ) else {
+      panic!("expected status sync");
+    };
+    assert_eq!(after_cancel_admin.expires_at, long_admin, "admin_grant expiry must not be revoked");
+    assert_eq!(after_cancel_admin.subscription_status.as_deref(), Some("canceled"));
+  }
+
+  #[cfg(feature = "payments")]
+  #[test]
+  fn creem_portal_and_active_subscription_guards() {
+    use app_core::entities::membership;
+    use chrono::DateTime;
+    let now = DateTime::parse_from_rfc3339("2027-01-02T00:00:00Z").unwrap();
+    let future = DateTime::parse_from_rfc3339("2027-02-02T00:00:00Z").unwrap();
+
+    // Missing row / non-creem provider / empty customer_id must be rejected
+    assert_eq!(creem_portal_customer_id_for_row(None), Err("pay.err.no_portal"));
+    let mut row = membership::Model {
+      user_id: 7,
+      tier: "pro".into(),
+      expires_at: future,
+      source: "purchase".into(),
+      updated_at: now,
+      plan_id: Some("pro-yearly".into()),
+      provider: Some("wechat".into()),
+      provider_customer_id: Some("cust_ignored".into()),
+      provider_subscription_id: None,
+      subscription_status: None,
+    };
+    assert_eq!(creem_portal_customer_id_for_row(Some(&row)), Err("pay.err.no_portal"));
+    assert!(!has_active_creem_subscription(&row, now));
+
+    // Creem subscription with valid customer_id passes portal check & blocks duplicate subscription checkout
+    row.provider = Some("creem".into());
+    row.source = "creem_subscription".into();
+    row.provider_customer_id = Some("cust_live_7".into());
+    row.provider_subscription_id = Some("sub_live_7".into());
+    row.subscription_status = Some("active".into());
+    assert_eq!(creem_portal_customer_id_for_row(Some(&row)), Ok("cust_live_7"));
+    assert!(has_active_creem_subscription(&row, now));
+
+    // Scheduled cancel allows re-subscribing or managing via portal
+    row.subscription_status = Some("scheduled_cancel".into());
+    assert_eq!(creem_portal_customer_id_for_row(Some(&row)), Ok("cust_live_7"));
+    assert!(!has_active_creem_subscription(&row, now));
   }
 }

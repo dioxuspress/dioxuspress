@@ -167,7 +167,7 @@ fn PurchaseForm(item: Item, pricing: Pricing) -> Element {
     message.set(String::new());
     spawn(async move {
       let created = match item {
-        Item::Course { slug } => create_order(slug, prov, scene, region).await,
+        Item::Course { slug } => create_order(slug, prov, scene, region, None).await,
         Item::Tip { source, tier } => create_tip_order(tier, source, prov, scene, region).await,
       };
       match created {

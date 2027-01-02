@@ -88,6 +88,17 @@ pub async fn execute_refund<P: PaymentProvider + Sync + ?Sized>(
   provider.parse_refund(&body)
 }
 
+/// Creem Customer Billing Portal：为已绑定 `customer_id` 的订阅客户生成一次性自助账单门户链接。
+#[cfg(feature = "creem")]
+pub async fn execute_creem_portal(
+  provider: &crate::creem::CreemProvider,
+  customer_id: &str,
+) -> Result<String, PayError> {
+  let pr = provider.build_portal_request(customer_id)?;
+  let body = send(&pr, "Creem").await?;
+  provider.parse_portal_response(&body)
+}
+
 /// 按名称加载已配置的网关（订单行里存的 `provider`）。网关未编译进来或环境变量
 /// 不全 → `Unconfigured`（文案给运维看缺哪组变量）。
 pub fn from_env(name: &str) -> Result<Box<dyn PaymentProvider + Send + Sync>, PayError> {
