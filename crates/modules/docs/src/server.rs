@@ -384,15 +384,15 @@ pub async fn list_doc_volumes(lang: Option<String>) -> Result<Vec<DocVolume>, Se
   }
 }
 
-/// 文档首页一张卷卡片：卷节点（只留前 [`CARD_CHAPTERS`] 个章、不含更深层）与全卷页数。
+/// 文档卷预览与全卷页数。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DocVolume {
   pub node: DocTreeNode,
   pub pages: usize,
 }
 
-/// 卡片列出的章数；多留一个，页面据此判断要不要显示「更多」。
-pub const CARD_CHAPTERS: usize = 5;
+/// 每卷最多预取六个可读章节，预览与索引共用。
+pub const CARD_CHAPTERS: usize = 6;
 
 /// 侧栏用的树：每卷只留一级节点，`volume` 那一卷保留完整子树；description 全部清空
 /// （侧栏不显示）。整棵树连 description 序列化约 1.9 MB，曾让每个文档页 HTML 达 4 MB。
@@ -416,8 +416,16 @@ pub fn count_pages(node: &DocTreeNode) -> usize {
   node.has_content as usize + node.children.iter().map(count_pages).sum::<usize>()
 }
 
-/// 首页卡片：每卷保留 description 与前 `CARD_CHAPTERS + 1` 个章（章下不再展开）。
+/// 首页卡片仅展示可直接阅读的章节。纯分组选取其第一篇正文，避免链接指向空目录。
 pub fn volume_cards(full: &[DocTreeNode]) -> Vec<DocVolume> {
+  fn first_page(node: &DocTreeNode) -> Option<&DocTreeNode> {
+    if node.has_content {
+      Some(node)
+    } else {
+      node.children.iter().find_map(first_page)
+    }
+  }
+
   full
     .iter()
     .map(|n| DocVolume {
@@ -426,7 +434,8 @@ pub fn volume_cards(full: &[DocTreeNode]) -> Vec<DocVolume> {
         children: n
           .children
           .iter()
-          .take(CARD_CHAPTERS + 1)
+          .filter_map(first_page)
+          .take(CARD_CHAPTERS)
           .map(|c| DocTreeNode { children: Vec::new(), description: String::new(), ..c.clone() })
           .collect(),
         ..n.clone()
@@ -878,6 +887,25 @@ mod tests {
 
   fn find<'a>(nodes: &'a [DocTreeNode], slug: &str) -> &'a DocTreeNode {
     nodes.iter().find(|n| n.slug == slug).unwrap_or_else(|| panic!("未找到节点: {}", slug))
+  }
+
+  #[test]
+  fn volume_cards_link_to_readable_pages_inside_groups() {
+    let tmp = TempDir::new().unwrap();
+    let docs = tmp.path();
+    write_index(&docs.join("guide/01-group/a"), Some("title: Intro"), "");
+    write_index(&docs.join("guide/01-group/b"), Some("title: Next"), "");
+    write_index(&docs.join("guide/02-page"), Some("title: Reference"), "");
+    let full = scan_doc_dir(docs, "", 1);
+    let cards = volume_cards(&full);
+    let guide = &cards[0];
+    assert_eq!(guide.pages, 3);
+    assert!(!guide.node.has_content);
+    assert_eq!(guide.node.children[0].path, "guide/01-group/a");
+    assert_eq!(guide.node.children[0].title, "Intro");
+    assert_eq!(guide.node.children[1].path, "guide/02-page");
+    assert!(guide.node.children.iter().all(|c| c.has_content && c.children.is_empty()));
+    assert_eq!(full[0].children[0].children.len(), 2);
   }
 
   #[test]

@@ -1,11 +1,9 @@
 use dioxus::prelude::*;
 use dioxus_shadcn::{
-  badge_class, card_class, BadgeVariant, Empty, EmptyDescription, Spinner, SpinnerSize, TreeItem,
+  badge_class, BadgeVariant, Empty, EmptyDescription, Spinner, SpinnerSize, TreeItem,
 };
 
-use crate::server::{
-  doc_nav, get_doc_content, list_doc_volumes, DocTreeNode, DocVolume, CARD_CHAPTERS,
-};
+use crate::server::{doc_nav, get_doc_content, list_doc_volumes, DocTreeNode, DocVolume};
 use widgets::Markdown;
 
 use app_core::i18n::{t, Language};
@@ -70,7 +68,7 @@ fn DocsIndexInner() -> Element {
               // 左侧导航：一级分类列表（仅桌面端显示）
               aside { class: "hidden lg:block shrink-0 w-64 sticky top-14 h-[calc(100vh-3.5rem)] overflow-y-auto border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 pt-8 pb-12 px-4",
                   nav {
-                      h3 { class: "text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-3 mb-4", "{t(lang, \"docs.nav\")}" }
+                      p { class: "text-sm font-semibold text-muted-foreground px-3 mb-4", "{t(lang, \"docs.nav\")}" }
                       if let Some(ref vols) = tree() {
                           for vol in vols.iter() {
                               {render_sidebar_link(vol)}
@@ -83,7 +81,7 @@ fn DocsIndexInner() -> Element {
               div { class: "flex-1 min-w-0 px-6 lg:px-12 py-10",
                   div { class: "max-w-4xl mx-auto",
                       // 标题
-                      div { class: "mb-12",
+                      div { class: "mb-8",
                           h1 { class: "text-3xl font-extrabold text-slate-900 dark:text-white mb-3", "{t(lang, \"docs.title\")}" }
                           p { class: "text-lg text-slate-600 dark:text-slate-400 leading-relaxed",
                               "{t(lang, \"docs.subtitle\")}"
@@ -93,9 +91,10 @@ fn DocsIndexInner() -> Element {
                       // 分类卡片
                       match tree() {
                           Some(vols) if !vols.is_empty() => rsx! {
-                              div { class: "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6",
+                              h2 { class: "sr-only", "{t(lang, \"docs.nav\")}" }
+                              div { class: "grid grid-cols-1 sm:grid-cols-2 gap-5",
                                   for vol in vols.iter() {
-                                      {render_doc_card(vol)}
+                                      {render_volume_card(vol, lang)}
                                   }
                               }
                           },
@@ -114,15 +113,23 @@ fn DocsIndexInner() -> Element {
   }
 }
 
+fn volume_href(node: &DocTreeNode) -> Option<String> {
+  if node.has_content {
+    Some(doc_href(&node.path))
+  } else {
+    node.children.first().map(|chapter| doc_href(&chapter.path))
+  }
+}
+
 /// 侧栏链接：一级分类项
 fn render_sidebar_link(vol: &DocVolume) -> Element {
   let node = &vol.node;
-  let href = if node.has_content { doc_href(&node.path) } else { "/docs".to_string() };
+  let Some(href) = volume_href(node) else { return rsx! {} };
   let child_count = vol.pages;
 
   rsx! {
       Link {
-          to: href.clone(),
+          to: href,
           class: "flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors mb-1",
           span { "{node.title}" }
           span { class: badge_class(BadgeVariant::Secondary, "rounded-full px-1.5 font-normal text-muted-foreground"),
@@ -132,53 +139,47 @@ fn render_sidebar_link(vol: &DocVolume) -> Element {
   }
 }
 
-/// 卷卡片：标题、页数、前几章
-fn render_doc_card(vol: &DocVolume) -> Element {
-  let lang = current_lang();
+/// 首页和文档索引使用同一份预览。卷与章节是平级链接，可分别聚焦和打开。
+pub fn render_volume_card(vol: &DocVolume, lang: Language) -> Element {
   let node = &vol.node;
-  let href = if node.has_content { doc_href(&node.path) } else { "/docs".to_string() };
-  let child_count = vol.pages;
-
-  // 子项标题列表（服务端多给一个，用来判断有没有更多）
-  let child_titles: Vec<String> =
-    node.children.iter().take(CARD_CHAPTERS).map(|c| c.title.clone()).collect();
-  let has_more = node.children.len() > CARD_CHAPTERS;
+  let Some(href) = volume_href(node) else { return rsx! {} };
 
   rsx! {
-      Link {
-          to: href.clone(),
-          class: card_class("group block p-6 rounded-2xl hover:border-primary/50 hover:shadow-lg transition-all"),
-          // 标题行
-          div { class: "flex items-center justify-between mb-3",
-              h3 { class: "text-lg font-bold text-slate-900 dark:text-white group-hover:text-primary transition-colors",
-                  "{node.title}"
-              }
-              span { class: badge_class(BadgeVariant::Secondary, "rounded-full font-normal text-muted-foreground"),
-                  "{child_count} {t(lang, \"docs.count_unit\")}"
-              }
+    article { key: "{node.path}", class: "min-w-0 rounded-xl border border-border bg-card p-5 text-card-foreground [overflow-wrap:anywhere]",
+      div { class: "flex items-center justify-between gap-2",
+        h3 { class: "text-base font-bold tracking-tight",
+          Link { to: href, class: "rounded-sm hover:text-primary hover:underline underline-offset-4",
+            "{node.title}"
           }
-          // 子项列表
-          if !child_titles.is_empty() {
-              ul { class: "space-y-1",
-                  for title in child_titles.iter() {
-                      li { class: "text-sm text-slate-600 dark:text-slate-400 flex items-center gap-2",
-                          span { class: "w-1 h-1 rounded-full bg-slate-400 dark:bg-slate-600 shrink-0" }
-                          "{title}"
-                      }
-                  }
-                  if has_more {
-                      li { class: "text-xs text-slate-400 italic", "{t(lang, \"docs.more\")}" }
-                  }
-              }
-          }
-          // 底部箭头
-          div { class: "mt-4 flex items-center text-sm font-medium text-primary opacity-0 group-hover:opacity-100 transition-opacity",
-              "{t(lang, \"docs.start_reading\")}"
-              svg { class: "w-4 h-4 ml-1", fill: "none", stroke: "currentColor", view_box: "0 0 24 24",
-                  path { stroke_linecap: "round", stroke_linejoin: "round", stroke_width: "2", d: "M9 5l7 7-7 7" }
-              }
-          }
+        }
+        span { class: "shrink-0 text-xs text-muted-foreground tabular-nums",
+          "{vol.pages} {t(lang, \"docs.count_unit\")}"
+        }
       }
+      if !node.children.is_empty() {
+        ul { class: "mt-3 border-t border-border pt-2",
+          for chapter in &node.children {
+            li { key: "{chapter.path}",
+              Link {
+                to: doc_href(&chapter.path),
+                class: "group -mx-2 flex min-h-10 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm text-muted-foreground hover:bg-accent hover:text-primary focus-visible:text-primary",
+                "{chapter.title}"
+                svg {
+                  "aria-hidden": "true", class: "size-4 shrink-0 opacity-60 group-hover:opacity-100",
+                  view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.75",
+                  path { d: "m9 6 6 6-6 6", stroke_linecap: "round", stroke_linejoin: "round" }
+                }
+              }
+            }
+          }
+          if vol.pages > node.children.len() + usize::from(node.has_content) {
+            li { class: "mt-1 text-xs text-muted-foreground", "{t(lang, \"docs.more\")}" }
+          }
+        }
+      } else if !node.description.is_empty() {
+        p { class: "mt-3 text-sm leading-relaxed text-muted-foreground", "{node.description}" }
+      }
+    }
   }
 }
 

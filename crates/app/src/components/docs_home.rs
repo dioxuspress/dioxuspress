@@ -1,14 +1,9 @@
-//! 类 Docusaurus 开源文档站首页（`active_layout = "docs"`）。
-//!
-//! 结构：
-//! 1. 居中排版 Hero：顶部胶囊标 + 大标题 + 副标题 + 主次行动按钮 + 一键复制终端安装命令框
-//! 2. 特性卡片栅格：由 `site.json::features` 纯配置驱动的 3 列网格
-//! 3. 文档分卷速览：服务端预取 `list_doc_volumes`，直达各核心分卷与首章
+//! 文档站首页：站点配置驱动介绍和命令，真实文档目录提供章节直达入口。
 
 use dioxus::prelude::*;
 use dioxus::router::Link;
-use dioxus_shadcn::{badge_class, card_class, BadgeVariant};
-use module_docs::server::{list_doc_volumes, DocVolume, CARD_CHAPTERS};
+use module_docs::docs::render_volume_card;
+use module_docs::server::list_doc_volumes;
 
 use crate::components::home_sections::CommunityFeed;
 use crate::components::view::Container;
@@ -77,16 +72,11 @@ fn DocsVolumePreview() -> Element {
   }
 
   rsx! {
-    section { class: "py-16 border-t border-slate-200/70 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-900/30",
+    section { class: "border-y border-border bg-muted/60 py-9 sm:py-12",
       Container {
-        div { class: "flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10",
-          div {
-            h2 { class: "text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white",
-              "{t(lang(), \"home.docs_volumes.title\")}"
-            }
-            p { class: "mt-2 text-slate-600 dark:text-slate-400",
-              "{t(lang(), \"home.docs_volumes.subtitle\")}"
-            }
+        div { class: "mb-6 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2",
+          h2 { class: "text-2xl font-bold tracking-tight text-foreground",
+            "{t(lang(), \"home.docs_volumes.title\")}"
           }
           Link {
             to: "/docs",
@@ -95,7 +85,7 @@ fn DocsVolumePreview() -> Element {
           }
         }
 
-        div { class: "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5",
+        div { class: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4",
           for vol in vols.iter().take(8) {
             {render_volume_card(vol, lang())}
           }
@@ -105,57 +95,67 @@ fn DocsVolumePreview() -> Element {
   }
 }
 
-fn render_volume_card(vol: &DocVolume, lang: app_core::i18n::Language) -> Element {
-  let node = &vol.node;
-  let href = if node.has_content {
-    format!("/docs/{}", node.path)
-  } else if let Some(first_child) = node.children.first() {
-    format!("/docs/{}", first_child.path)
-  } else {
-    "/docs".to_string()
-  };
-  let chapters: Vec<String> =
-    node.children.iter().take(CARD_CHAPTERS.min(4)).map(|c| c.title.clone()).collect();
+#[component]
+fn InstallCommand(command: String) -> Element {
+  let lang = use_i18n();
+  let mut copied = use_signal(|| None::<bool>);
 
   rsx! {
-    Link {
-      key: "{node.path}",
-      to: href,
-      class: card_class("group flex flex-col justify-between p-5 rounded-xl hover:border-primary/50 hover:shadow-md transition-all bg-white dark:bg-slate-950"),
-      div {
-        div { class: "flex items-center justify-between gap-2 mb-2.5",
-          h3 { class: "font-bold text-base text-slate-900 dark:text-white group-hover:text-primary transition-colors",
-            "{node.title}"
+    div { class: "min-w-0 rounded-2xl border border-white/10 bg-[#121d2c] text-slate-100 shadow-xl shadow-slate-950/10",
+      div { class: "flex items-center justify-between gap-2 border-b border-white/10 py-1.5 pl-4 pr-2 sm:pl-6",
+        span { class: "inline-flex items-center gap-2 text-sm font-medium",
+          svg { "aria-hidden": "true", class: "size-5 text-cyan-300", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "2",
+            path { stroke_linecap: "round", stroke_linejoin: "round", d: "m4 6 6 6-6 6m9 0h7" }
           }
-          span { class: badge_class(BadgeVariant::Secondary, "rounded-full px-2 py-0.5 text-xs font-normal text-muted-foreground shrink-0"),
-            "{vol.pages} {t(lang, \"docs.count_unit\")}"
-          }
+          "{t(lang(), \"hero.terminal\")}"
         }
-        if !node.description.is_empty() {
-          p { class: "text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mb-3 leading-relaxed",
-            "{node.description}"
+        button {
+          r#type: "button",
+          class: "inline-flex min-h-10 items-center gap-2 rounded-lg px-3 text-sm text-slate-200 hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-cyan-300",
+          onclick: {
+            let text = command.clone();
+            move |_| {
+              let text = text.clone();
+              spawn(async move {
+                let success = widgets::browser::copy_text(&text).await;
+                copied.set(Some(success));
+                if success {
+                  widgets::browser::sleep_ms(2000).await;
+                  if copied() == Some(true) {
+                    copied.set(None);
+                  }
+                }
+              });
+            }
+          },
+          svg { "aria-hidden": "true", class: "size-4", fill: "none", stroke: "currentColor", view_box: "0 0 24 24",
+            path { stroke_linecap: "round", stroke_linejoin: "round", stroke_width: "2", d: "M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" }
+          }
+          span { "aria-live": "polite",
+            if copied() == Some(true) {
+              span { class: "text-emerald-300", "{t(lang(), \"hero.copied\")}" }
+            } else {
+              "{t(lang(), \"hero.copy_cmd\")}"
+            }
           }
         }
       }
-      if !chapters.is_empty() {
-        div { class: "pt-3 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap gap-1.5",
-          for ch in chapters {
-            span { class: "text-[11px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400",
-              "{ch}"
-            }
-          }
+      pre { class: "select-all whitespace-pre-wrap px-3 py-5 font-mono text-xs leading-6 [overflow-wrap:anywhere] min-[365px]:px-5 min-[365px]:text-sm sm:px-7 sm:py-6 sm:text-base sm:leading-8",
+        code { "{command}" }
+      }
+      div { role: "status",
+        if copied() == Some(false) {
+          p { class: "px-4 pb-4 text-sm text-amber-200", "{t(lang(), \"hero.copy_failed\")}" }
         }
       }
     }
   }
 }
 
-/// 类 Docusaurus 开源项目首页主体。
 #[component]
 pub fn DocsLanding(enabled: Vec<String>) -> Element {
   let lang = use_i18n();
   let site_cfg = app_core::settings::SiteConfig::active();
-  let mut copied = use_signal(|| false);
 
   let on = |id: &str| enabled.iter().any(|e| e == id);
   let on_docs = on("docs");
@@ -178,119 +178,73 @@ pub fn DocsLanding(enabled: Vec<String>) -> Element {
     .map(|(txt, url)| (txt.to_string(), url.to_string()))
     .or_else(|| site_cfg.github_repo_url().map(|u| ("GitHub".to_string(), u.to_string())));
 
-  let install_cmd = site_cfg.hero_install_command().map(str::to_string);
+  let install_cmd = site_cfg.hero_install_command();
+  let layout = if install_cmd.is_some() {
+    "grid items-center gap-8 lg:grid-cols-[1.1fr_1fr] lg:gap-14 xl:gap-20"
+  } else {
+    "max-w-3xl"
+  };
 
   rsx! {
-    // 1. 居中开源项目 Hero
-    section { class: "relative overflow-hidden py-20 sm:py-28 bg-gradient-to-b from-cyan-50/60 via-white to-white dark:from-slate-950 dark:via-slate-950 dark:to-slate-900 border-b border-slate-200/70 dark:border-slate-800/80",
-      // 柔和背景光斑
-      div {
-        "aria-hidden": "true",
-        class: "pointer-events-none absolute inset-x-0 -top-24 flex justify-center overflow-hidden",
-        div { class: "w-[42rem] h-[18rem] rounded-full bg-cyan-500/10 dark:bg-cyan-400/10 blur-3xl" }
-      }
-
+    section { class: "bg-background py-10 text-foreground sm:py-14 lg:py-20",
       Container {
-        div { class: "relative max-w-4xl mx-auto text-center",
-          if let Some(badge) = site_cfg.hero_badge(lang()) {
-            div { class: "mb-6 inline-flex items-center gap-2 rounded-full border border-cyan-500/30 bg-cyan-500/10 px-3.5 py-1 text-xs font-semibold text-cyan-700 dark:text-cyan-300",
-              span { class: "h-2 w-2 rounded-full bg-cyan-500 dark:bg-cyan-400" }
-              "{badge}"
-            }
-          }
-
-          h1 { class: "text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-tight",
-            "{site_cfg.hero_title(lang())}"
-          }
-
-          p { class: "mt-6 max-w-2xl mx-auto text-base sm:text-lg md:text-xl text-slate-600 dark:text-slate-300 leading-relaxed",
-            "{site_cfg.hero_subtitle(lang())}"
-          }
-
-          if primary_cta.is_some() || secondary_cta.is_some() {
-            div { class: "mt-9 flex flex-wrap items-center justify-center gap-3.5",
-              if let Some((txt, url)) = primary_cta {
-                if is_external_href(&url) {
-                  a {
-                    href: "{url}",
-                    target: "_blank",
-                    rel: "noopener noreferrer",
-                    class: "inline-flex items-center justify-center gap-2 rounded-lg btn-flow px-6 py-3 text-sm font-semibold shadow-sm transition-all",
-                    "{txt}"
-                    span { "aria-hidden": "true", "→" }
-                  }
-                } else {
-                  Link {
-                    to: url,
-                    class: "inline-flex items-center justify-center gap-2 rounded-lg btn-flow px-6 py-3 text-sm font-semibold shadow-sm transition-all",
-                    "{txt}"
-                    span { "aria-hidden": "true", "→" }
-                  }
-                }
+        div { class: layout,
+          div { class: "min-w-0 [overflow-wrap:anywhere]",
+            if let Some(badge) = site_cfg.hero_badge(lang()) {
+              p { class: "mb-4 flex items-center gap-2 text-sm font-semibold text-primary",
+                span { "aria-hidden": "true", class: "h-0.5 w-6 bg-current" }
+                "{badge}"
               }
-              if let Some((txt, url)) = secondary_cta {
-                if is_external_href(&url) {
-                  a {
-                    href: "{url}",
-                    target: "_blank",
-                    rel: "noopener noreferrer",
-                    class: "inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-6 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors",
-                    "{txt}"
-                  }
-                } else {
-                  Link {
-                    to: url,
-                    class: "inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-6 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors",
-                    "{txt}"
+            }
+            h1 { class: "text-balance text-3xl min-[360px]:text-4xl font-extrabold leading-[1.15] tracking-tight sm:text-5xl xl:text-6xl",
+              "{site_cfg.hero_title(lang())}"
+            }
+            p { class: "mt-5 max-w-xl text-pretty text-base leading-relaxed text-muted-foreground sm:text-lg sm:leading-relaxed",
+              "{site_cfg.hero_subtitle(lang())}"
+            }
+            if primary_cta.is_some() || secondary_cta.is_some() {
+              div { class: "mt-7 flex flex-wrap gap-3",
+                for (action, style) in [
+                  (primary_cta, "bg-primary text-primary-foreground hover:bg-primary/90"),
+                  (secondary_cta, "border border-border bg-card text-card-foreground hover:bg-accent"),
+                ] {
+                  if let Some((txt, url)) = action {
+                    if is_external_href(&url) {
+                      a {
+                        href: "{url}", target: "_blank", rel: "noopener noreferrer",
+                        class: "inline-flex min-h-11 items-center justify-center rounded-lg px-5 py-2 text-sm font-semibold {style}",
+                        "{txt}"
+                      }
+                    } else {
+                      Link {
+                        to: url,
+                        class: "inline-flex min-h-11 items-center justify-center rounded-lg px-5 py-2 text-sm font-semibold {style}",
+                        "{txt}"
+                      }
+                    }
                   }
                 }
               }
             }
           }
-
           if let Some(cmd) = install_cmd {
-            div { class: "mt-8 max-w-xl mx-auto",
-              div { class: "flex items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-900 dark:bg-slate-900/90 px-4 py-2.5 text-left font-mono text-xs sm:text-sm text-slate-200 shadow-sm",
-                div { class: "flex items-center gap-2.5 min-w-0 overflow-x-auto",
-                  span { class: "text-cyan-400 select-none shrink-0", "$" }
-                  code { class: "whitespace-nowrap", "{cmd}" }
-                }
-                button {
-                  r#type: "button",
-                  title: "{t(lang(), \"hero.copy_cmd\")}",
-                  "aria-label": "{t(lang(), \"hero.copy_cmd\")}",
-                  class: "shrink-0 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-300 hover:text-white hover:bg-white/10 transition-colors",
-                  onclick: {
-                    let cmd_to_copy = cmd.clone();
-                    move |_| {
-                      let text = cmd_to_copy.clone();
-                      spawn(async move {
-                        if widgets::browser::copy_text(&text).await {
-                          copied.set(true);
-                        }
-                      });
-                    }
-                  },
-                  if copied() {
-                    span { class: "text-emerald-400 font-sans font-medium", "✓ {t(lang(), \"hero.copied\")}" }
-                  } else {
-                    svg { class: "w-4 h-4", fill: "none", stroke: "currentColor", view_box: "0 0 24 24",
-                      path { stroke_linecap: "round", stroke_linejoin: "round", stroke_width: "2", d: "M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" }
-                    }
-                  }
-                }
-              }
-            }
+            InstallCommand { command: cmd.to_string() }
           }
         }
       }
     }
 
-    // 2. 特性卡片栅格（Docusaurus 经典三列布局）
+    if on_docs {
+      SuspenseBoundary { fallback: |_| VNode::empty(),
+        DocsVolumePreview {}
+      }
+    }
+
     if !site_cfg.features.is_empty() {
-      section { class: "py-16 sm:py-20 bg-white dark:bg-slate-950",
+      section { class: "bg-background py-10 sm:py-14",
         Container {
-          div { class: "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6",
+          h2 { class: "mb-7 text-2xl font-bold tracking-tight text-foreground", "{t(lang(), \"home.features.title\")}" }
+          div { class: "grid grid-cols-1 gap-x-10 gap-y-8 md:grid-cols-2 lg:grid-cols-3",
             for (idx, item) in site_cfg.features.iter().enumerate() {
               if let Some(href) = item.href_or_none() {
                 if is_external_href(href) {
@@ -299,21 +253,20 @@ pub fn DocsLanding(enabled: Vec<String>) -> Element {
                     href: "{href}",
                     target: "_blank",
                     rel: "noopener noreferrer",
-                    class: card_class("group p-6 rounded-2xl hover:border-primary/50 hover:shadow-md transition-all"),
+                    class: "group block rounded-sm",
                     {render_feature_body(item, lang())}
                   }
                 } else {
                   Link {
                     key: "feat-{idx}",
                     to: href.to_string(),
-                    class: card_class("group p-6 rounded-2xl hover:border-primary/50 hover:shadow-md transition-all"),
+                    class: "group block rounded-sm",
                     {render_feature_body(item, lang())}
                   }
                 }
               } else {
                 div {
                   key: "feat-{idx}",
-                  class: card_class("p-6 rounded-2xl"),
                   {render_feature_body(item, lang())}
                 }
               }
@@ -323,14 +276,6 @@ pub fn DocsLanding(enabled: Vec<String>) -> Element {
       }
     }
 
-    // 3. 文档分卷速览
-    if on_docs {
-      SuspenseBoundary { fallback: |_| VNode::empty(),
-        DocsVolumePreview {}
-      }
-    }
-
-    // 4. 最新博客 / 社区动态（若启用）
     if on_blog || on_forum {
       CommunityFeed { blog: on_blog, forum: on_forum }
     }
@@ -342,13 +287,11 @@ fn render_feature_body(
   lang: app_core::i18n::Language,
 ) -> Element {
   rsx! {
-    div { class: "mb-4 inline-flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10 text-primary",
-      {feature_icon(&item.icon)}
-    }
-    h3 { class: "text-lg font-bold text-slate-900 dark:text-white group-hover:text-primary transition-colors",
+    h3 { class: "flex items-center gap-2 text-lg font-semibold text-foreground group-hover:text-primary",
+      span { class: "shrink-0 text-primary", "aria-hidden": "true", {feature_icon(&item.icon)} }
       "{item.title_for(lang)}"
     }
-    p { class: "mt-2 text-sm text-slate-600 dark:text-slate-400 leading-relaxed",
+    p { class: "mt-2 text-sm text-muted-foreground leading-relaxed",
       "{item.description_for(lang)}"
     }
   }

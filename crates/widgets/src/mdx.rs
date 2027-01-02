@@ -581,7 +581,7 @@ fn render_stream<'a>(
             Event::End(_) => break,
             Event::Text(text) => nodes.push(rsx! { "{text}" }),
             Event::Code(code) => nodes.push(rsx! {
-                code { class: "bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm font-mono break-words text-pink-600 dark:text-pink-400", "{code}" }
+                code { class: "bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm font-mono break-words text-pink-700 dark:text-pink-400", "{code}" }
             }),
             Event::InlineMath(math) => {
                 let mathml = latex_to_mathml_string(&math, false);
@@ -1259,7 +1259,7 @@ fn render_blockquote(
           "border-l-green-500",
           "border-green-200 dark:border-green-800/60",
           "bg-green-50 dark:bg-green-950/30",
-          "text-green-600 dark:text-green-400",
+          "text-green-800 dark:text-green-400",
         ),
         BlockQuoteKind::Important => (
           "\u{2757}",
@@ -1275,7 +1275,7 @@ fn render_blockquote(
           "border-l-yellow-500",
           "border-yellow-200 dark:border-yellow-800/60",
           "bg-yellow-50 dark:bg-yellow-950/30",
-          "text-yellow-600 dark:text-yellow-400",
+          "text-yellow-800 dark:text-yellow-400",
         ),
         BlockQuoteKind::Caution => (
           "\u{1f6d1}",
@@ -1325,7 +1325,12 @@ fn render_mermaid_block(code_text: String, block_id: Option<String>) -> Element 
 }
 
 fn render_code_block(lang: String, code_text: String, block_id: Option<String>) -> Element {
-  rsx! { CodeBlock { lang, code_text, block_id } }
+  let bid = block_id.filter(|id| !id.is_empty());
+  rsx! {
+    div { id: bid.clone(), "data-block-id": bid, class: "not-prose my-6",
+      CodeBlock { lang, code_text }
+    }
+  }
 }
 
 fn render_code_tabs_block(tabs: Vec<CodeTabItem>, block_id: Option<String>) -> Element {
@@ -1335,7 +1340,6 @@ fn render_code_tabs_block(tabs: Vec<CodeTabItem>, block_id: Option<String>) -> E
 #[component]
 fn CodeTabsBlock(tabs: Vec<CodeTabItem>, block_id: Option<String>) -> Element {
   let ui = crate::widget_language();
-  let mut copied_tab = use_signal(|| None::<String>);
   let bid = block_id.unwrap_or_default();
   let has_bid = !bid.is_empty();
   let default_val = tabs.first().map(|t| t.value.clone()).unwrap_or_default();
@@ -1357,43 +1361,11 @@ fn CodeTabsBlock(tabs: Vec<CodeTabItem>, block_id: Option<String>) -> Element {
                   }
               }
               for tab in &tabs {
-                  {
-                      let val = tab.value.clone();
-                      let code_for_copy = tab.code.clone();
-                      let is_copied = copied_tab().as_deref() == Some(val.as_str());
-                      rsx! {
-                          CodeTabsContent {
-                              key: "{tab.value}",
-                              value: "{tab.value}",
-                              class: "relative p-0 bg-slate-900 shadow-inner",
-                              div {
-                                  class: "relative",
-                                  style: "position:relative",
-                                  button {
-                                      class: "absolute z-10 px-2.5 py-1 text-xs font-medium text-slate-400 bg-slate-800/80 border border-slate-700 rounded-md hover:text-white hover:bg-slate-700 transition-all cursor-pointer",
-                                      style: "position:absolute;right:0.75rem;top:0.75rem",
-                                      onclick: move |_| {
-                                          let text = code_for_copy.clone();
-                                          let v = val.clone();
-                                          spawn(async move {
-                                              if crate::browser::copy_text(&text).await {
-                                                  copied_tab.set(Some(v));
-                                                  crate::browser::sleep_ms(1500).await;
-                                                  copied_tab.set(None);
-                                              }
-                                          });
-                                      },
-                                      if is_copied { {ui.pick("已复制", "Copied!")} } else { {ui.pick("复制", "Copy")} }
-                                  }
-                                  pre { class: "rounded-xl p-4 bg-slate-900 overflow-x-auto",
-                                      code {
-                                          class: "language-{tab.lang} text-sm text-slate-200",
-                                          dangerous_inner_html: escape_markup(&tab.code),
-                                      }
-                                  }
-                              }
-                          }
-                      }
+                  CodeTabsContent {
+                      key: "{tab.value}",
+                      value: "{tab.value}",
+                      class: "p-0",
+                      CodeBlock { lang: tab.lang.clone(), code_text: tab.code.clone() }
                   }
               }
           }
@@ -1401,41 +1373,48 @@ fn CodeTabsBlock(tabs: Vec<CodeTabItem>, block_id: Option<String>) -> Element {
   }
 }
 
+/// 普通代码块和标签页共用非浮动工具栏，窄屏滚动代码时不会遮挡首行。
 #[component]
-fn CodeBlock(lang: String, code_text: String, block_id: Option<String>) -> Element {
+fn CodeBlock(lang: String, code_text: String) -> Element {
   let ui = crate::widget_language();
-  let mut copied = use_signal(|| false);
-  let bid = block_id.unwrap_or_default();
-  let has_bid = !bid.is_empty();
-  let code_for_copy = code_text.clone();
+  let mut copied = use_signal(|| None::<bool>);
+  let label = default_code_tab_label(&lang);
+  let escaped = escape_markup(&code_text);
 
   rsx! {
-      div {
-          id: if has_bid { "{bid}" },
-          "data-block-id": if has_bid { "{bid}" },
-          class: "not-prose relative my-6",
-          lang: ui.pick("zh-CN", "en"),
-          style: "position:relative",
-          button {
-              class: "absolute z-10 px-2.5 py-1 text-xs font-medium text-slate-400 bg-slate-800/80 border border-slate-700 rounded-md hover:text-white hover:bg-slate-700 transition-all cursor-pointer",
-              style: "position:absolute;right:0.75rem;top:0.75rem",
-              onclick: move |_| {
-                  let text = code_for_copy.clone();
-                  spawn(async move {
-                      if crate::browser::copy_text(&text).await {
-                          copied.set(true);
-                          crate::browser::sleep_ms(1500).await;
-                          copied.set(false);
-                      }
-                  });
-              },
-              if copied() { {ui.pick("已复制", "Copied!")} } else { {ui.pick("复制", "Copy")} }
-          }
-          pre { class: "rounded-xl p-4 bg-slate-900 overflow-x-auto shadow-inner",
-              // 同 render_mermaid_block：Prism 会改写 code 的子节点。
-              code { class: "language-{lang} text-sm text-slate-200", dangerous_inner_html: escape_markup(&code_text) }
-          }
+    div { class: "overflow-hidden rounded-xl bg-[#2d2d2d] text-xs min-[360px]:text-sm", lang: ui.pick("zh-CN", "en"),
+      div { class: "flex items-center justify-between gap-3 border-b border-white/10 pl-4 pr-1 text-xs font-medium text-slate-200",
+        span { class: "truncate", "{label}" }
+        button {
+          r#type: "button",
+          class: "min-h-10 shrink-0 rounded-md px-3 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-cyan-300",
+          "aria-live": "polite",
+          onclick: move |_| {
+            let text = code_text.clone();
+            spawn(async move {
+              let success = crate::browser::copy_text(&text).await;
+              copied.set(Some(success));
+              if success {
+                crate::browser::sleep_ms(1500).await;
+                if copied() == Some(true) {
+                  copied.set(None);
+                }
+              }
+            });
+          },
+          if copied() == Some(true) { {ui.pick("已复制", "Copied!")} } else { {ui.pick("复制", "Copy")} }
+        }
       }
+      div { role: "status",
+        if copied() == Some(false) {
+          p { class: "px-4 pt-3 text-amber-200", {ui.pick("复制失败，请手动选择并复制代码。", "Copy failed. Select and copy the code manually.")} }
+        }
+      }
+      pre { class: "m-0! overflow-x-auto p-4",
+        // Prism 会改写 code 的子节点，避免水合时跟踪这些节点。
+        code { class: "language-{lang} text-sm text-slate-200", dangerous_inner_html: escaped }
+      }
+    }
   }
 }
 
@@ -2169,6 +2148,19 @@ mod tests {
       };
       push_mathml(&mut expected, LatexParser::new(latex, &storage), config).unwrap();
       assert_eq!(latex_to_mathml_string(latex, false), expected, "{latex}");
+    }
+  }
+
+  #[test]
+  fn code_copy_controls_are_separate_from_the_scrollable_code() {
+    let code = "```bash\ncargo install dioxuspress-cli &&\ndioxuspress init my-docs\n```";
+    for md in [code.to_string(), format!(":::code-tabs\n{code}\n:::")] {
+      let html = render_markdown(&md, false);
+      let (toolbar, body) = html.split_once("<pre").unwrap();
+      assert!(toolbar.contains(">Bash</span>"), "{toolbar}");
+      assert!(toolbar.contains(r#"aria-live="polite""#));
+      assert!(!toolbar.contains("position:absolute"));
+      assert!(body.contains("cargo install dioxuspress-cli &amp;&amp;"));
     }
   }
 
