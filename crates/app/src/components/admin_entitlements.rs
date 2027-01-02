@@ -196,7 +196,7 @@ fn OrdersSection() -> Element {
         div { class: "mt-12",
             h2 { class: "text-lg font-bold text-slate-900 dark:text-white mb-2", "订单 / 退款" }
             p { class: "text-sm text-slate-500 dark:text-slate-400 mb-4",
-                "最近 100 笔订单。已支付订单可全额退款：网关受理后订单置为已退款；课程订单同时撤销购买来源的权益，打赏不涉及权益（微信为异步到账）。"
+                "最近 100 笔订单。已支付订单可全额退款：网关受理后订单置为已退款；课程订单撤销购买来源权益，会员预付单按套餐天数扣减时长（不误伤 admin_grant），打赏不涉及权益（微信为异步到账）。"
             }
             if !msg().is_empty() {
                 p { class: "mb-3 text-sm text-slate-600 dark:text-slate-300", "{msg}" }
@@ -381,6 +381,7 @@ fn MembershipSection(#[props(default)] initial_user_id: Option<String>) -> Eleme
                           TableRow {
                               TableHead { class: "h-10 px-4", "用户" }
                               TableHead { class: "h-10 px-4", "层级" }
+                              TableHead { class: "h-10 px-4", "来源 / 套餐" }
                               TableHead { class: "h-10 px-4", "到期" }
                               TableHead { class: "h-10 px-4", "状态" }
                               TableHead { class: "h-10 px-4" }
@@ -391,16 +392,27 @@ fn MembershipSection(#[props(default)] initial_user_id: Option<String>) -> Eleme
                               {
                                   let uid = m.user_id;
                                   let date = m.expires_at.split('T').next().unwrap_or(&m.expires_at).to_string();
+                                  let source_label = match m.plan_id.as_deref() {
+                                      Some(pid) if !pid.is_empty() => format!("{} · {pid}", m.source),
+                                      _ => m.source.clone(),
+                                  };
+                                  let sub_status = m.subscription_status.clone();
                                   rsx! {
                                       TableRow { key: "{m.user_id}",
                                           TableCell { class: "px-4 py-2", "{m.nickname} #{m.user_id}" }
                                           TableCell { class: "px-4 py-2 uppercase text-xs font-semibold", "{m.tier}" }
+                                          TableCell { class: "px-4 py-2 font-mono text-xs text-slate-500 dark:text-slate-400", "{source_label}" }
                                           TableCell { class: "px-4 py-2 text-slate-400 text-xs", "{date}" }
                                           TableCell { class: "px-4 py-2",
-                                              if m.active {
-                                                  Badge { variant: BadgeVariant::Success, style: BadgeStyle::Soft, "有效" }
-                                              } else {
-                                                  Badge { variant: BadgeVariant::Secondary, style: BadgeStyle::Soft, "已过期" }
+                                              div { class: "flex flex-wrap items-center gap-1.5",
+                                                  if m.active {
+                                                      Badge { variant: BadgeVariant::Success, style: BadgeStyle::Soft, "有效" }
+                                                  } else {
+                                                      Badge { variant: BadgeVariant::Secondary, style: BadgeStyle::Soft, "已过期" }
+                                                  }
+                                                  if let Some(ref st) = sub_status {
+                                                      Badge { variant: BadgeVariant::Info, style: BadgeStyle::Soft, "{st}" }
+                                                  }
                                               }
                                           }
                                           TableCell { class: "px-4 py-2 text-right",

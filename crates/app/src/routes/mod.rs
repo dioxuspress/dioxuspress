@@ -148,6 +148,33 @@ fn TipCard(source: String) -> Element {
   }
 }
 
+/// `/pricing` 会员方案区（payments 层）；未编译支付或 `site.json::membership.enabled == false` 时为空。
+fn membership_plans_section(return_path: String) -> Element {
+  #[cfg(feature = "payments")]
+  {
+    rsx! { MembershipPlansCard { return_path } }
+  }
+  #[cfg(not(feature = "payments"))]
+  {
+    let _ = return_path;
+    VNode::empty()
+  }
+}
+
+#[cfg(feature = "payments")]
+#[component]
+fn MembershipPlansCard(return_path: String) -> Element {
+  let session_user = crate::use_session_user();
+  let mut show_auth_modal = crate::use_auth_modal();
+  rsx! {
+      module_course::pay_ui::MembershipPlansSection {
+          return_path,
+          signed_in: Some(session_user.read().is_some()),
+          on_sign_in: Some(EventHandler::new(move |_| show_auth_modal.set(true))),
+      }
+  }
+}
+
 /// 首页课程区（course 层）；未编译课程时为空。
 fn course_showcase() -> Element {
   #[cfg(feature = "course")]
@@ -698,6 +725,7 @@ fn StaticPageShell(
   path: &'static str,
   fallback_title_key: &'static str,
   #[props(default = "max-w-3xl")] max_width_class: &'static str,
+  #[props(default)] after: Option<Element>,
 ) -> Element {
   rsx! {
       section { class: "py-12 bg-white dark:bg-slate-950",
@@ -714,6 +742,9 @@ fn StaticPageShell(
                           path: path.to_string(),
                           fallback_title_key: fallback_title_key.to_string(),
                       }
+                  }
+                  if let Some(after) = after {
+                      {after}
                   }
               }
           }
@@ -747,7 +778,8 @@ pub fn Privacy() -> Element {
   }
 }
 
-/// /pricing: renders `pages/pricing[.en].{mdx,md}` (public pricing & digital deliverables).
+/// /pricing: renders `pages/pricing[.en].{mdx,md}` (public pricing & digital deliverables)
+/// and appends interactive Pro membership plans when `site.json::membership.enabled` is true.
 #[component]
 pub fn Pricing() -> Element {
   rsx! {
@@ -756,6 +788,7 @@ pub fn Pricing() -> Element {
           path: "/pricing",
           fallback_title_key: "footer.pricing",
           max_width_class: "max-w-4xl",
+          after: Some(membership_plans_section("/pricing".to_string())),
       }
   }
 }

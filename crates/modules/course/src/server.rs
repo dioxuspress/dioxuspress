@@ -110,6 +110,9 @@ pub struct Lesson {
   /// 服务端鉴权结论：true 表示当前用户无权查看，正文/媒体/代码已清空，前端渲染 Paywall。
   #[serde(default)]
   pub locked: bool,
+  /// 所属课程访问层级（`free` | `paid` | `pro`）；供锁定课节 Paywall 区分单购课与 Pro 会员课。
+  #[serde(default = "default_access_tier")]
+  pub access_tier: String,
   /// 所属课程价格；锁定时供 Paywall 展示。
   #[serde(default)]
   pub pricing: crate::pricing::Pricing,
@@ -815,6 +818,7 @@ pub fn read_lesson(course_slug: &str, chapter_slug: &str, lesson_slug: &str) -> 
     downloads,
     preview: frontmatter.preview,
     locked: false,
+    access_tier: default_access_tier(),
     pricing: Default::default(),
     prev: None,
     next: None,
@@ -1174,6 +1178,7 @@ pub async fn get_lesson(
     if let Some(lesson_ref) = lesson_opt.as_mut() {
       let course = read_course(&slug);
       if let Some(course) = course.as_ref() {
+        lesson_ref.access_tier = course.access_tier.clone();
         (lesson_ref.prev, lesson_ref.next) = lesson_neighbors(course, &chapter, &lesson);
       }
       // 访问控制：付费/Pro 课程的非试看课节需鉴权（M4c + M6）。

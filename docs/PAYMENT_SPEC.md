@@ -326,3 +326,17 @@ Webhook 地址：`{PAY_NOTIFY_BASE}/api/pay/stripe/notify`，订阅上面两个�
 - **Webhook 与税费口径**：路由 `POST /api/pay/creem/notify`（命中 `/api/pay/*/notify` CSRF 豁免）。读取原始 body 字节与 `creem-signature` 头做常数时间 `HMAC-SHA256` 验签。仅 `eventType == "checkout.completed"` 且携带我方订单号（`request_id` / `order.request_id` / `metadata.out_trade_no`）且 `object.order.status == "paid"` 进入统一原子流水线；验签通过但不含我方订单号的 Creem 托管静态直购链接结账记录 `pay_audit` 日志并直接返回 `200`（与退款路径 `provider_reversal` 对齐，避免 Creem 重试告警）。因 MoR 会在 `order.amount_paid` 叠加 VAT，核验金额取 `object.order.amount` 并强制核验 `object.order.currency`（DI7），`orders.provider_txn` 存 `object.order.id`（`ord_...`）。
 - **退款与拒付**：`refund.created`（仅全额退款：`refund_amount >= transaction.amount_paid`，部分退款不撤权）与 `dispute.created` 通过 `object.order.id` 复用 `provider_reversal` → `mark_refunded` 自动将订单置为 `refunded` 并撤销 `source=purchase` 课程权益。
 - **对账与主动退款（当前版本不做）**：`build_query` / `build_refund` 保持 trait 默认 `PayError::Unsupported`，对账循环安全跳过不误关单，退款由 Creem Dashboard 触发 `refund.created` 异步回推。重估条件：生产出现 `orders` 表中 `provider='creem'` 超 2h 漏回调实证样本时，建单落库 `checkout_id` 并补 `GET /v1/checkouts`。
+
+## 17. Pro 会员自助购买、Creem 周期订阅与客户门户（M6b）
+
+- **配置驱动（默认关闭零破坏）**：`site.json::membership` 提供 `enabled` 总开关与 `plans[]` 列表（`one_time` 预付时长卡支持微信 / 支付宝 / Stripe / Creem，`recurring` 周期订阅必配 `creem_product_id` 并走 Creem 周期扣款）。缺省 `enabled: false` 时 `/pricing` 仅渲染静态 Markdown，零变更。
+- **表结构扩展**：迁移 `m20270102_000014_membership_subscriptions` 为 `memberships` 追加 5 个可空列（`plan_id`、`provider`、`provider_customer_id`、`provider_subscription_id`、`subscription_status`）及复合索引 `idx_memberships_provider_sub(provider, provider_subscription_id)`，存量 `admin_grant` / `purchase` 零破坏兼容。
+- **动态回跳与无感解锁**：Creem `build_order` 对 `return_path` 执行 `sanitize_return_path` 白名单校验，生成 `{PAY_NOTIFY_BASE}{clean_path}?checkout_order={out_trade_no}`（非法路径回退 `/me/orders`）并透传 `metadata`（`out_trade_no`、`user_id`、`product_kind`、`plan_id`）及可选绑定邮箱 `customer.email`。前端 `CheckoutReturnBanner` 在 `/pricing`、`/me/orders`、`/course/:slug` 与锁定课节页检测到 `?checkout_order=` 后每 2 秒轮询 `query_order`（最长 30 秒），确认入账后以 `history.replaceState` 剥离查询串并刷新解锁。
+- **Creem 周期订阅生命周期与幂等性**：
+  - 首单同时触发 `checkout.completed` 与 `subscription.paid`，两端统一采用 `MAX(existing_expires_at, current_period_end_date)`，乱序或重复投递绝不双倍叠加时长；
+  - `subscription.paid` 首单乱序早于 `checkout.completed` 时自动认领初始 `pending` 订单，次月起续费按 `out_trade_no = "CREEM_SUB_{last_transaction.id}"` 幂等入账（`ON CONFLICT DO NOTHING`），同步汇总至 `/me/orders` 与 `/admin` 商业化概览；
+  - `subscription.scheduled_cancel` 与 `subscription.past_due` 保留至 `current_period_end_date` 的既有权限；
+  - `subscription.canceled`、`subscription.expired`、`subscription.unpaid`、`subscription.paused` 仅在匹配当前 `provider_subscription_id` 且 `source == "creem_subscription"` 时收紧到期时间，绝不误伤 `admin_grant` 或新订阅；
+  - 预付时长卡退款仅对 `source == "purchase"` 精准扣减本次套餐 `duration_days`，保留 `admin_grant` 与其余叠加时长。
+- **自助账单门户（Customer Billing Portal）**：`POST /api/orders/creem/portal` 强制 `require_session_verified()` 并仅从登录用户本人的 `memberships.provider_customer_id` 发起 `POST /v1/customers/billing`，强制校验返回的 `customer_portal_link` 为合法 `https://` URL，杜绝越权与开放重定向。
+- **Pro 课程界面识别**：`Lesson` 透出 `access_tier`，`CourseDetailBody` 与 `CourseOutline` 同时核验 `list_my_entitlements()` 与 `my_membership()`（有效 Pro 会员直接展示已解锁徽章并隐藏购买栏与锁图标），`LessonPaywall` 区分单购课（`paid`）与 Pro 会员课（`pro`）。
