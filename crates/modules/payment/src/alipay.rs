@@ -494,6 +494,8 @@ mod tests {
       client_ip: None,
       return_path: "/blog/welcome".into(),
       provider_product_id: None,
+      metadata: Default::default(),
+      customer_email: None,
     };
     // page / wap → 签名直跳；付款后回到下单页。
     match p.build_order(&req) {
@@ -535,6 +537,8 @@ mod tests {
       client_ip: None,
       return_path: String::new(),
       provider_product_id: None,
+      metadata: Default::default(),
+      customer_email: None,
     };
     let ok =
       r#"{"alipay_trade_precreate_response":{"code":"10000","qr_code":"https://qr.alipay.com/x"}}"#;

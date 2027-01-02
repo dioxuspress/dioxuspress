@@ -45,6 +45,14 @@ fn default_true() -> bool {
   true
 }
 
+fn default_billing_mode() -> String {
+  "one_time".to_string()
+}
+
+fn default_currency() -> String {
+  "CNY".to_string()
+}
+
 fn non_empty_str(opt: Option<&str>) -> Option<&str> {
   opt.map(str::trim).filter(|s| !s.is_empty())
 }
@@ -151,6 +159,9 @@ pub struct SiteConfig {
   /// 读取并装载。
   #[serde(default)]
   pub moderation: ModerationSettings,
+  /// M6 会员自助购买配置（默认关闭，支持预付时长卡与 Creem 周期订阅）。
+  #[serde(default)]
+  pub membership: MembershipSettings,
 }
 
 /// 顶部可关闭公告条配置（常用于版本发布或活动提示）。
@@ -632,6 +643,210 @@ pub struct AuthSettings {
   pub providers: Vec<String>,
 }
 
+/// 会员自助购买配置（`site.json::membership`）。默认 `enabled: false`（零破坏兼容）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct MembershipSettings {
+  /// 总开关：仅开启且至少存在一套有效套餐时，在 `/pricing` 与 Pro 课程付费墙展示自助购买入口。
+  #[serde(default)]
+  pub enabled: bool,
+  /// 会员套餐列表（按配置顺序展示，支持 `one_time` 预付时长卡与 `recurring` Creem 周期订阅）。
+  #[serde(default)]
+  pub plans: Vec<MembershipPlan>,
+}
+
+impl MembershipSettings {
+  /// 返回启用状态下通过校验且 ID 去重后的有效套餐列表（`enabled == false` 时返回空）。
+  pub fn valid_plans(&self) -> Vec<&MembershipPlan> {
+    if !self.enabled {
+      return Vec::new();
+    }
+    let mut seen = std::collections::HashSet::new();
+    self.plans.iter().filter(|plan| plan.is_valid() && seen.insert(plan.id.as_str())).collect()
+  }
+
+  /// 在已启用的有效套餐中按 `id` 查找（供前台下单与展示使用）。
+  pub fn find_plan(&self, id: &str) -> Option<&MembershipPlan> {
+    self.valid_plans().into_iter().find(|plan| plan.id == id)
+  }
+
+  /// 在全部有效套餐中按 `id` 查找（不限 `enabled`，供历史订单展示与退款计算使用）。
+  pub fn find_plan_any(&self, id: &str) -> Option<&MembershipPlan> {
+    self.plans.iter().find(|plan| plan.id == id && plan.is_valid())
+  }
+
+  /// 按 Creem 商品 ID 反查套餐（供 `subscription.*` webhook 同步 `plan_id`）。
+  pub fn find_plan_by_creem_product(&self, product_id: &str) -> Option<&MembershipPlan> {
+    let target = product_id.trim();
+    if target.is_empty() {
+      return None;
+    }
+    self
+      .plans
+      .iter()
+      .find(|plan| plan.is_valid() && plan.creem_product_id_or_none() == Some(target))
+  }
+}
+
+/// 单个 Pro 会员套餐配置。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct MembershipPlan {
+  /// 套餐唯一标识（安全 slug，如 `"pro-monthly"`、`"pro-yearly"`、`"pro-lifetime"`）。
+  pub id: String,
+  /// 套餐名称（中文或默认语言）。
+  pub name: String,
+  /// 套餐名称英文覆盖（可选）。
+  #[serde(default)]
+  pub name_en: Option<String>,
+  /// 套餐简介（中文或默认语言）。
+  #[serde(default)]
+  pub description: String,
+  /// 套餐简介英文覆盖（可选）。
+  #[serde(default)]
+  pub description_en: Option<String>,
+  /// 计费模式：`"one_time"`（预付时长卡，默认）或 `"recurring"`（Creem 自动续费订阅）。
+  #[serde(default = "default_billing_mode")]
+  pub billing_mode: String,
+  /// 有效时长（天）：`one_time` 必填 `1..=36500`；`recurring` 可选（0..=36500，实际到期日以网关周期为准）。
+  #[serde(default)]
+  pub duration_days: i64,
+  /// 主价格（分，CNY 为人民币分；设 `0` 表示仅通过 `price_usd` 售卖）。
+  #[serde(default)]
+  pub price: i64,
+  /// 主价格币种（默认 `"CNY"`）。
+  #[serde(default = "default_currency")]
+  pub currency: String,
+  /// 海外价格（美分，可选；Creem 渠道必填 `> 0`）。
+  #[serde(default)]
+  pub price_usd: Option<i64>,
+  /// Creem 商品 ID（`recurring` 必填；`one_time` 可选，缺省回退 `CREEM_DEFAULT_PRODUCT_ID`）。
+  #[serde(default)]
+  pub creem_product_id: Option<String>,
+  /// 权益要点列表（中文或默认语言）。
+  #[serde(default)]
+  pub features: Vec<String>,
+  /// 权益要点列表英文覆盖（可选）。
+  #[serde(default)]
+  pub features_en: Vec<String>,
+  /// 可选高亮角标（如 `"最受欢迎"` / `"省 30%"`）。
+  #[serde(default)]
+  pub badge: Option<String>,
+  /// 可选高亮角标英文覆盖。
+  #[serde(default)]
+  pub badge_en: Option<String>,
+  /// 是否作为推荐套餐高亮展示。
+  #[serde(default)]
+  pub highlight: bool,
+}
+
+impl Default for MembershipPlan {
+  fn default() -> Self {
+    Self {
+      id: String::new(),
+      name: String::new(),
+      name_en: None,
+      description: String::new(),
+      description_en: None,
+      billing_mode: default_billing_mode(),
+      duration_days: 0,
+      price: 0,
+      currency: default_currency(),
+      price_usd: None,
+      creem_product_id: None,
+      features: Vec::new(),
+      features_en: Vec::new(),
+      badge: None,
+      badge_en: None,
+      highlight: false,
+    }
+  }
+}
+
+impl MembershipPlan {
+  /// 是否为周期订阅套餐（目前仅走 Creem 周期扣款）。
+  pub fn is_recurring(&self) -> bool {
+    self.billing_mode.trim() == "recurring"
+  }
+
+  /// 是否为预付时长卡套餐（支持微信/支付宝/Stripe/Creem 一次性购买）。
+  pub fn is_one_time(&self) -> bool {
+    let mode = self.billing_mode.trim();
+    mode.is_empty() || mode == "one_time"
+  }
+
+  /// 返回非空 Creem 商品 ID。
+  pub fn creem_product_id_or_none(&self) -> Option<&str> {
+    non_empty_str(self.creem_product_id.as_deref())
+  }
+
+  /// 返回有效的美元标价（美分）。
+  pub fn usd_price_cents(&self) -> Option<i64> {
+    if let Some(usd) = self.price_usd {
+      (usd > 0).then_some(usd)
+    } else if self.currency.trim().eq_ignore_ascii_case("USD") && self.price > 0 {
+      Some(self.price)
+    } else {
+      None
+    }
+  }
+
+  /// 返回有效的人民币标价（分）。
+  pub fn cny_price_cents(&self) -> Option<i64> {
+    (self.currency.trim().eq_ignore_ascii_case("CNY") && self.price > 0).then_some(self.price)
+  }
+
+  /// 套餐配置是否合法（供服务端校验、前台展示过滤与启动自检共用）。
+  pub fn is_valid(&self) -> bool {
+    if !crate::utils::is_safe_slug(&self.id) || non_empty_str(Some(self.name.as_str())).is_none() {
+      return false;
+    }
+    if self.price < 0 || self.price_usd.is_some_and(|u| u <= 0) {
+      return false;
+    }
+    if self.is_recurring() {
+      self.creem_product_id_or_none().is_some()
+        && self.usd_price_cents().is_some()
+        && (0..=36_500).contains(&self.duration_days)
+    } else if self.is_one_time() {
+      (1..=36_500).contains(&self.duration_days)
+        && (self.price > 0 || self.price_usd.is_some_and(|u| u > 0))
+    } else {
+      false
+    }
+  }
+
+  pub fn name_for(&self, lang: Language) -> &str {
+    match lang {
+      Language::En => non_empty_str(self.name_en.as_deref()).unwrap_or(&self.name),
+      Language::Zh => &self.name,
+    }
+  }
+
+  pub fn description_for(&self, lang: Language) -> &str {
+    match lang {
+      Language::En => non_empty_str(self.description_en.as_deref()).unwrap_or(&self.description),
+      Language::Zh => &self.description,
+    }
+  }
+
+  pub fn badge_for(&self, lang: Language) -> Option<&str> {
+    match lang {
+      Language::En => {
+        non_empty_str(self.badge_en.as_deref()).or_else(|| non_empty_str(self.badge.as_deref()))
+      }
+      Language::Zh => non_empty_str(self.badge.as_deref()),
+    }
+  }
+
+  pub fn features_for(&self, lang: Language) -> &[String] {
+    match lang {
+      Language::En if !self.features_en.is_empty() => &self.features_en,
+      _ => &self.features,
+    }
+  }
+}
+
 impl SiteConfig {
   /// 从路径读取并解析 site.json（无缓存，每次磁盘 IO）。
   ///
@@ -975,6 +1190,7 @@ const KNOWN_ROOT_KEYS: &[&str] = &[
   "auth",
   "modules",
   "moderation",
+  "membership",
 ];
 
 const KNOWN_ANNOUNCEMENT_KEYS: &[&str] = &["id", "text", "text_en", "href"];
@@ -1018,6 +1234,25 @@ const KNOWN_MODULE_KEYS: &[&str] = &["enabled"];
 const KNOWN_MODERATION_KEYS: &[&str] =
   &["enabled", "llm_review", "on_llm_failure", "thresholds", "url_blocklist"];
 const KNOWN_THRESHOLDS_KEYS: &[&str] = &["block_above", "flag_above"];
+const KNOWN_MEMBERSHIP_KEYS: &[&str] = &["enabled", "plans"];
+const KNOWN_MEMBERSHIP_PLAN_KEYS: &[&str] = &[
+  "id",
+  "name",
+  "name_en",
+  "description",
+  "description_en",
+  "billing_mode",
+  "duration_days",
+  "price",
+  "currency",
+  "price_usd",
+  "creem_product_id",
+  "features",
+  "features_en",
+  "badge",
+  "badge_en",
+  "highlight",
+];
 
 fn check_object_keys(
   obj: &serde_json::Map<String, serde_json::Value>,
@@ -1164,6 +1399,21 @@ pub fn diagnose_site_json(
       check_object_keys(th, "moderation.thresholds", KNOWN_THRESHOLDS_KEYS, &mut diags);
     }
   }
+  if let Some(membership) = root_obj.get("membership").and_then(|v| v.as_object()) {
+    check_object_keys(membership, "membership", KNOWN_MEMBERSHIP_KEYS, &mut diags);
+    if let Some(plans) = membership.get("plans").and_then(|v| v.as_array()) {
+      for (idx, plan) in plans.iter().enumerate() {
+        if let Some(obj) = plan.as_object() {
+          check_object_keys(
+            obj,
+            &format!("membership.plans[{idx}]"),
+            KNOWN_MEMBERSHIP_PLAN_KEYS,
+            &mut diags,
+          );
+        }
+      }
+    }
+  }
 
   let cfg: SiteConfig = match serde_json::from_value(val) {
     Ok(c) => c,
@@ -1274,6 +1524,86 @@ pub fn diagnose_site_json(
     }
   }
 
+  let mut seen_plan_ids = std::collections::HashSet::new();
+  for (idx, plan) in cfg.membership.plans.iter().enumerate() {
+    let prefix = format!("membership.plans[{idx}]");
+    if !crate::utils::is_safe_slug(&plan.id) {
+      diags.push(ConfigDiagnostic {
+        field: format!("{prefix}.id"),
+        message: format!("invalid membership plan slug {:?} (plan ignored)", plan.id),
+      });
+    } else if !seen_plan_ids.insert(plan.id.as_str()) {
+      diags.push(ConfigDiagnostic {
+        field: format!("{prefix}.id"),
+        message: format!("duplicate membership plan id {:?} (duplicate ignored)", plan.id),
+      });
+    }
+    if non_empty_str(Some(plan.name.as_str())).is_none() {
+      diags.push(ConfigDiagnostic {
+        field: format!("{prefix}.name"),
+        message: "membership plan name must not be empty (plan ignored)".to_string(),
+      });
+    }
+    if !plan.is_one_time() && !plan.is_recurring() {
+      diags.push(ConfigDiagnostic {
+        field: format!("{prefix}.billing_mode"),
+        message: format!(
+          "unknown billing_mode {:?} (expected \"one_time\" or \"recurring\")",
+          plan.billing_mode
+        ),
+      });
+    }
+    if plan.price < 0 {
+      diags.push(ConfigDiagnostic {
+        field: format!("{prefix}.price"),
+        message: "membership plan price must not be negative (plan ignored)".to_string(),
+      });
+    }
+    if plan.price_usd.is_some_and(|u| u <= 0) {
+      diags.push(ConfigDiagnostic {
+        field: format!("{prefix}.price_usd"),
+        message: "membership plan price_usd must be positive when set (plan ignored)".to_string(),
+      });
+    }
+    if plan.is_recurring() {
+      if plan.creem_product_id_or_none().is_none() {
+        diags.push(ConfigDiagnostic {
+          field: format!("{prefix}.creem_product_id"),
+          message: "recurring membership plan requires creem_product_id (plan ignored)".to_string(),
+        });
+      }
+      if plan.usd_price_cents().is_none() {
+        diags.push(ConfigDiagnostic {
+          field: format!("{prefix}.price_usd"),
+          message: "recurring membership plan requires a positive USD price (plan ignored)"
+            .to_string(),
+        });
+      }
+      if !(0..=36_500).contains(&plan.duration_days) {
+        diags.push(ConfigDiagnostic {
+          field: format!("{prefix}.duration_days"),
+          message: "recurring membership duration_days must be in 0..=36500 (plan ignored)"
+            .to_string(),
+        });
+      }
+    } else if plan.is_one_time() {
+      if !(1..=36_500).contains(&plan.duration_days) {
+        diags.push(ConfigDiagnostic {
+          field: format!("{prefix}.duration_days"),
+          message: "one_time membership plan requires duration_days in 1..=36500 (plan ignored)"
+            .to_string(),
+        });
+      }
+      if plan.price <= 0 && plan.price_usd.is_none_or(|u| u <= 0) {
+        diags.push(ConfigDiagnostic {
+          field: format!("{prefix}.price"),
+          message: "one_time membership plan requires positive price or price_usd (plan ignored)"
+            .to_string(),
+        });
+      }
+    }
+  }
+
   if let Some(assets) = asset_root {
     let image_fields: [(&str, Option<&str>); 9] = [
       ("favicon", non_empty_str(Some(cfg.favicon.as_str()))),
@@ -1381,6 +1711,7 @@ impl Default for SiteConfig {
       auth: AuthSettings::default(),
       modules: BTreeMap::new(),
       moderation: ModerationSettings::default(),
+      membership: MembershipSettings::default(),
     }
   }
 }
@@ -1767,6 +2098,15 @@ mod tests {
       {
         items.insert("enum".to_string(), serde_json::json!(provider_ids));
       }
+      if let Some(mode) = obj
+        .get_mut(defs_key)
+        .and_then(|d| d.get_mut("MembershipPlan"))
+        .and_then(|m| m.get_mut("properties"))
+        .and_then(|p| p.get_mut("billing_mode"))
+        .and_then(|b| b.as_object_mut())
+      {
+        mode.insert("enum".to_string(), serde_json::json!(["one_time", "recurring"]));
+      }
     }
 
     let mut out = serde_json::to_string_pretty(&root).expect("pretty schema");
@@ -2047,5 +2387,102 @@ mod tests {
     assert!(fields.contains(&"footer.legal_links[1].href"), "{diags:#?}");
     assert!(fields.contains(&"footer.legal_links[2].label"), "{diags:#?}");
     assert!(!fields.contains(&"footer.legal_links[3].href"), "{diags:#?}");
+  }
+
+  #[test]
+  fn membership_settings_validate_one_time_and_recurring_plans_and_flag_errors() {
+    let valid_json = r#"{
+      "membership": {
+        "enabled": true,
+        "plans": [
+          {
+            "id": "pro-yearly",
+            "name": "Pro 年度会员",
+            "name_en": "Pro Yearly",
+            "description": "解锁全部 Pro 课程",
+            "description_en": "Unlock all Pro courses",
+            "billing_mode": "one_time",
+            "duration_days": 365,
+            "price": 19900,
+            "currency": "CNY",
+            "price_usd": 2900,
+            "creem_product_id": "prod_year_pass",
+            "features": ["全部 Pro 课程"],
+            "features_en": ["All Pro courses"],
+            "badge": "最受欢迎",
+            "badge_en": "Best Value",
+            "highlight": true
+          },
+          {
+            "id": "pro-monthly-sub",
+            "name": "Pro 月度自动续费",
+            "name_en": "Pro Monthly",
+            "billing_mode": "recurring",
+            "duration_days": 30,
+            "price": 0,
+            "currency": "CNY",
+            "price_usd": 900,
+            "creem_product_id": "prod_monthly_sub"
+          }
+        ]
+      }
+    }"#;
+    let cfg: SiteConfig = serde_json::from_str(valid_json).expect("valid membership config");
+    assert!(diagnose_site_json(valid_json, None, None).is_empty());
+    let valid = cfg.membership.valid_plans();
+    assert_eq!(valid.len(), 2);
+    assert_eq!(valid[0].name_for(Language::En), "Pro Yearly");
+    assert_eq!(valid[0].badge_for(Language::En), Some("Best Value"));
+    assert_eq!(valid[0].cny_price_cents(), Some(19_900));
+    assert_eq!(valid[0].usd_price_cents(), Some(2900));
+    assert!(valid[0].is_one_time());
+    assert!(valid[1].is_recurring());
+    assert_eq!(valid[1].cny_price_cents(), None);
+    assert_eq!(valid[1].usd_price_cents(), Some(900));
+    assert_eq!(
+      cfg.membership.find_plan_by_creem_product("prod_monthly_sub").map(|p| p.id.as_str()),
+      Some("pro-monthly-sub")
+    );
+
+    // Default / disabled returns empty valid_plans while find_plan_any still resolves historical plans
+    let mut disabled = cfg.clone();
+    disabled.membership.enabled = false;
+    assert!(disabled.membership.valid_plans().is_empty());
+    assert!(disabled.membership.find_plan("pro-yearly").is_none());
+    assert!(disabled.membership.find_plan_any("pro-yearly").is_some());
+
+    // Red controls: bad slug, duplicate id, missing creem_product_id on recurring, invalid duration, negative price, unknown keys
+    let invalid_json = r#"{
+      "membership": {
+        "enabled": true,
+        "unknown_top": 1,
+        "plans": [
+          { "id": "../bad", "name": "Bad Slug", "duration_days": 30, "price": 100 },
+          { "id": "dup", "name": "First", "duration_days": 30, "price": 100 },
+          { "id": "dup", "name": "Second", "duration_days": 30, "price": 200 },
+          { "id": "bad-sub", "name": "Missing Product", "billing_mode": "recurring", "price_usd": 900 },
+          { "id": "bad-sub-usd", "name": "Missing USD", "billing_mode": "recurring", "price": 9900, "creem_product_id": "prod_1" },
+          { "id": "bad-days", "name": "Zero Days", "billing_mode": "one_time", "duration_days": 0, "price": 100 },
+          { "id": "bad-mode", "name": "Unknown Mode", "billing_mode": "weekly", "duration_days": 7, "price": 100, "extra_field": true },
+          { "id": "neg-price", "name": "Negative", "billing_mode": "one_time", "duration_days": 30, "price": -10 }
+        ]
+      }
+    }"#;
+    let invalid_cfg: SiteConfig = serde_json::from_str(invalid_json).expect("parse invalid");
+    // Only the first "dup" survives filtering
+    assert_eq!(invalid_cfg.membership.valid_plans().len(), 1);
+    assert_eq!(invalid_cfg.membership.valid_plans()[0].name, "First");
+
+    let diags = diagnose_site_json(invalid_json, None, None);
+    let fields: Vec<&str> = diags.iter().map(|d| d.field.as_str()).collect();
+    assert!(fields.contains(&"membership.unknown_top"), "{diags:#?}");
+    assert!(fields.contains(&"membership.plans[0].id"), "{diags:#?}");
+    assert!(fields.contains(&"membership.plans[2].id"), "{diags:#?}");
+    assert!(fields.contains(&"membership.plans[3].creem_product_id"), "{diags:#?}");
+    assert!(fields.contains(&"membership.plans[4].price_usd"), "{diags:#?}");
+    assert!(fields.contains(&"membership.plans[5].duration_days"), "{diags:#?}");
+    assert!(fields.contains(&"membership.plans[6].billing_mode"), "{diags:#?}");
+    assert!(fields.contains(&"membership.plans[6].extra_field"), "{diags:#?}");
+    assert!(fields.contains(&"membership.plans[7].price"), "{diags:#?}");
   }
 }

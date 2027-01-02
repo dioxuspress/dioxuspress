@@ -287,12 +287,21 @@ fn CourseDetailBody(
   };
   let lang = current_lang();
   let continue_label = t(lang, if has_last { "course.continue" } else { "course.start" });
-  // 付费课程：查当前用户是否已拥有（决定显示「购买」还是「已拥有」）。
+  // 付费/Pro 课程：同时核验单课权益与有效 Pro 会员状态，决定是否隐藏购买栏与锁图标。
   let owned_res =
     use_resource(|| async move { crate::server::list_my_entitlements().await.unwrap_or_default() });
+  let mem_res = use_resource(|| async move { crate::server::my_membership().await.ok().flatten() });
   let owned = owned_res.read().clone().unwrap_or_default().iter().any(|s| s == &course.slug);
+  let is_pro = mem_res.read().clone().flatten().is_some_and(|m| m.active);
+  let unlocked_by_pro = course.access_tier == "pro" && is_pro && !owned;
+  let has_access = owned || unlocked_by_pro;
+  let show_locks = course.is_paid() && !has_access;
   let price_label = course.pricing().list_price(use_region()).label();
+  let has_membership_plans =
+    !app_core::settings::SiteConfig::active().membership.valid_plans().is_empty();
+  let course_return_path = format!("/course/{}", course.slug);
   rsx! {
+      CheckoutReturnEntry {}
       // Hero
       div { class: "grid grid-cols-1 lg:grid-cols-3 gap-8 mb-12",
           // 封面
@@ -338,19 +347,49 @@ fn CourseDetailBody(
                       }
                   }
               }
-              // 付费课程购买入口
+              // 付费 / Pro 课程购买入口
               if course.is_paid() {
-                  if owned {
+                  if has_access {
                       Badge {
                           variant: BadgeVariant::Success,
                           style: BadgeStyle::Soft,
                           class: "mt-6 w-fit gap-2 rounded-lg px-4 py-2 text-sm font-medium",
-                          "✓ {t(lang, \"course.owned\")}"
+                          if unlocked_by_pro {
+                              "✓ {t(lang, \"pay.pro_unlocked\")}"
+                          } else {
+                              "✓ {t(lang, \"course.owned\")}"
+                          }
+                      }
+                  } else if course.access_tier == "pro" {
+                      div { class: "mt-6 flex flex-wrap items-center gap-3",
+                          if has_membership_plans {
+                              Link {
+                                  to: "/pricing",
+                                  class: button_class(ButtonVariant::Primary, ButtonSize::Md, UiDensity::Comfortable, "px-6 font-semibold"),
+                                  "{t(lang, \"pay.membership.unlock_pro_cta\")}"
+                              }
+                          }
+                          if course.price > 0 || course.price_usd.is_some_and(|u| u > 0) {
+                              span { class: "text-xl font-extrabold text-primary", "{price_label}" }
+                              PurchaseEntry {
+                                  course_slug: course.slug.clone(),
+                                  pricing: course.pricing(),
+                                  return_path: Some(course_return_path.clone()),
+                              }
+                          } else if !has_membership_plans {
+                              span { class: "inline-flex items-center rounded-md bg-slate-100 dark:bg-slate-800 px-4 py-2.5 text-sm font-medium text-slate-500 dark:text-slate-400",
+                                  "{t(lang, \"pay.paywall.pro_hint\")}"
+                              }
+                          }
                       }
                   } else {
                       div { class: "mt-6 flex items-center gap-4",
                           span { class: "text-2xl font-extrabold text-primary", "{price_label}" }
-                          PurchaseEntry { course_slug: course.slug.clone(), pricing: course.pricing() }
+                          PurchaseEntry {
+                              course_slug: course.slug.clone(),
+                              pricing: course.pricing(),
+                              return_path: Some(course_return_path.clone()),
+                          }
                       }
                   }
               }
@@ -383,7 +422,7 @@ fn CourseDetailBody(
                   course_slug: course.slug.clone(),
                   chapter: chapter.clone(),
                   progress: progress.clone(),
-                  course_paid: course.is_paid(),
+                  course_paid: show_locks,
               }
           }
       }
@@ -543,12 +582,17 @@ fn CourseOutline(slug: String, chapter: String, active: String) -> Element {
     use_server_future(use_reactive!(|slug| async move { get_course(slug).await.ok().flatten() }))?;
   let progress_res =
     use_resource(use_reactive!(|slug| async move { get_progress(slug).await.unwrap_or_default() }));
+  let owned_res =
+    use_resource(|| async move { crate::server::list_my_entitlements().await.unwrap_or_default() });
+  let mem_res = use_resource(|| async move { crate::server::my_membership().await.ok().flatten() });
   let progress = progress_res.read().clone().unwrap_or_default();
 
   let Some(Some(course)) = course_res() else {
     return VNode::empty();
   };
-  let paid = course.is_paid();
+  let has_ent = owned_res.read().clone().unwrap_or_default().iter().any(|s| s == &course.slug);
+  let is_pro = mem_res.read().clone().flatten().is_some_and(|m| m.active);
+  let paid = course.is_paid() && !has_ent && !(course.access_tier == "pro" && is_pro);
   rsx! {
       nav { "aria-label": "{course.title}", class: "min-w-0",
           Link { to: format!("/course/{}", course.slug),
@@ -771,20 +815,33 @@ fn LessonContent(
       }
   };
 
-  // M4c：锁定课节只渲染头部 + Paywall，不渲染正文/资源/标注。
+  // M4c：锁定课节只渲染头部 + 回跳轮询 + Paywall，不渲染正文/资源/标注。
   if lesson.locked {
+    let lesson_return_path = format!("/course/{course_slug}/{chapter_slug}/{lesson_slug}");
     return rsx! {
         div { "data-reading-wide": "false",
             {top_bar}
             div { class: "max-w-3xl mx-auto",
+                CheckoutReturnEntry {}
                 div { class: "flex items-center gap-2 mb-3 text-xs font-semibold text-slate-500 dark:text-slate-400",
-                    span { class: "text-base", "🔒" }
-                    span { "{t(lang, \"pay.paywall.title\")}" }
+                    span { "aria-hidden": "true", class: "text-base", "🔒" }
+                    span {
+                        if lesson.access_tier == "pro" {
+                            "{t(lang, \"pay.paywall.pro_title\")}"
+                        } else {
+                            "{t(lang, \"pay.paywall.title\")}"
+                        }
+                    }
                 }
                 h1 { class: "text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-tight mb-6",
                     "{lesson.title}"
                 }
-                LessonPaywall { course_slug: course_slug.clone(), pricing: lesson.pricing.clone() }
+                LessonPaywall {
+                    course_slug: course_slug.clone(),
+                    access_tier: lesson.access_tier.clone(),
+                    pricing: lesson.pricing.clone(),
+                    return_path: Some(lesson_return_path),
+                }
             }
         }
     };
@@ -924,30 +981,77 @@ fn LessonContent(
   }
 }
 
-/// 付费墙：锁定课节的占位卡片 + 购买入口（M5d）。
+/// 付费墙：锁定课节的占位卡片 + 购买/Pro 会员入口（M5d + M6b）。
 #[component]
-fn LessonPaywall(course_slug: String, pricing: Pricing) -> Element {
+fn LessonPaywall(
+  course_slug: String,
+  access_tier: String,
+  pricing: Pricing,
+  #[props(default)] return_path: Option<String>,
+) -> Element {
   let lang = current_lang();
   let price = pricing.list_price(use_region());
+  let is_pro_course = access_tier == "pro";
+  let has_membership_plans =
+    !app_core::settings::SiteConfig::active().membership.valid_plans().is_empty();
   rsx! {
       div { class: card_class("rounded-2xl p-10 text-center max-w-xl mx-auto"),
-          div { class: "w-14 h-14 mx-auto rounded-full bg-primary/10 flex items-center justify-center text-3xl mb-5",
+          div { "aria-hidden": "true", class: "w-14 h-14 mx-auto rounded-full bg-primary/10 flex items-center justify-center text-3xl mb-5",
               "🔒"
           }
-          h2 { class: "text-xl font-bold text-slate-900 dark:text-white", "{t(lang, \"pay.paywall.title\")}" }
+          h2 { class: "text-xl font-bold text-slate-900 dark:text-white",
+              if is_pro_course {
+                  "{t(lang, \"pay.paywall.pro_title\")}"
+              } else {
+                  "{t(lang, \"pay.paywall.title\")}"
+              }
+          }
           p { class: "mt-3 text-slate-600 dark:text-slate-400 leading-relaxed",
-              "{t(lang, \"pay.paywall.body\")}"
+              if is_pro_course {
+                  "{t(lang, \"pay.paywall.pro_body\")}"
+              } else {
+                  "{t(lang, \"pay.paywall.body\")}"
+              }
           }
-          if price.amount > 0 {
-              div { class: "mt-5 text-3xl font-extrabold text-primary", "{price.label()}" }
-          }
-          div { class: "mt-6",
-              PurchaseEntry { course_slug, pricing }
-          }
-          p { class: "mt-4 text-sm text-slate-400",
-              "{t(lang, \"pay.paywall.hint\")}"
+          if is_pro_course {
+              div { class: "mt-6 flex flex-wrap items-center justify-center gap-3",
+                  if has_membership_plans {
+                      Link {
+                          to: "/pricing",
+                          class: button_class(ButtonVariant::Primary, ButtonSize::Md, UiDensity::Comfortable, "px-6 font-semibold"),
+                          "{t(lang, \"pay.membership.unlock_pro_cta\")}"
+                      }
+                  }
+                  if price.amount > 0 {
+                      PurchaseEntry { course_slug, pricing, return_path }
+                  }
+              }
+              p { class: "mt-4 text-sm text-slate-400", "{t(lang, \"pay.paywall.pro_hint\")}" }
+          } else {
+              if price.amount > 0 {
+                  div { class: "mt-5 text-3xl font-extrabold text-primary", "{price.label()}" }
+              }
+              div { class: "mt-6",
+                  PurchaseEntry { course_slug, pricing, return_path }
+              }
+              p { class: "mt-4 text-sm text-slate-400",
+                  "{t(lang, \"pay.paywall.hint\")}"
+              }
           }
       }
+  }
+}
+
+/// 支付回跳确认横幅包装（`payments` 关闭时为空）。
+#[component]
+fn CheckoutReturnEntry() -> Element {
+  #[cfg(feature = "payments")]
+  {
+    rsx! { crate::pay_ui::CheckoutReturnBanner {} }
+  }
+  #[cfg(not(feature = "payments"))]
+  {
+    VNode::empty()
   }
 }
 
@@ -955,16 +1059,20 @@ fn LessonPaywall(course_slug: String, pricing: Pricing) -> Element {
 /// 关闭时退化为「联系管理员开通」提示（权益仍可由 /admin/entitlements
 /// 手动授予，Paywall 鉴权不变）。
 #[component]
-fn PurchaseEntry(course_slug: String, pricing: Pricing) -> Element {
+fn PurchaseEntry(
+  course_slug: String,
+  pricing: Pricing,
+  #[props(default)] return_path: Option<String>,
+) -> Element {
   #[cfg(feature = "payments")]
   {
     rsx! {
-        crate::pay_ui::PurchaseButton { course_slug, pricing }
+        crate::pay_ui::PurchaseButton { course_slug, pricing, return_path }
     }
   }
   #[cfg(not(feature = "payments"))]
   {
-    let _ = (course_slug, pricing);
+    let _ = (course_slug, pricing, return_path);
     let lang = current_lang();
     rsx! {
         span { class: "inline-flex items-center rounded-md bg-slate-100 dark:bg-slate-800 px-4 py-2.5 text-sm font-medium text-slate-500 dark:text-slate-400",

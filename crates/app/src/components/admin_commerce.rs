@@ -100,7 +100,7 @@ pub fn AdminCommercePanel() -> Element {
                                   div { class: "text-xs text-slate-500 dark:text-slate-400 mb-1", "已支付订单" }
                                   div { class: "text-2xl font-extrabold tabular-nums text-slate-900 dark:text-white", "{c.paid_order_count}" }
                                   div { class: "text-xs text-slate-400 mt-1",
-                                      "课程 {c.course_paid_count} · 打赏 {c.tip_paid_count} · 待付 {c.pending_order_count} · 退款 {c.refunded_order_count}"
+                                      "课程 {c.course_paid_count} · 会员 {c.membership_paid_count} · 打赏 {c.tip_paid_count} · 待付 {c.pending_order_count} · 退款 {c.refunded_order_count}"
                                       if let Some(ref rf) = refund_total {
                                           "（{rf}）"
                                       }

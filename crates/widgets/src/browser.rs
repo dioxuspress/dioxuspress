@@ -128,6 +128,49 @@ pub fn query_param(name: &str) -> Option<String> {
   }
 }
 
+/// 从 URL 查询串中移除指定参数，保留其余参数顺序；若查询串不含该参数则返回 `None`。
+pub fn remove_query_param_from_search(search: &str, name: &str) -> Option<String> {
+  let raw = search.strip_prefix('?').unwrap_or(search);
+  if raw.is_empty() || name.is_empty() {
+    return None;
+  }
+  let mut removed = false;
+  let mut kept: Vec<&str> = Vec::new();
+  for pair in raw.split('&') {
+    if pair.is_empty() {
+      continue;
+    }
+    let key = pair.split_once('=').map_or(pair, |(k, _)| k);
+    if key == name {
+      removed = true;
+    } else {
+      kept.push(pair);
+    }
+  }
+  if !removed {
+    return None;
+  }
+  Some(if kept.is_empty() { String::new() } else { format!("?{}", kept.join("&")) })
+}
+
+/// 通过 `history.replaceState` 移除当前地址栏中指定的 query 参数（保留路径、其余 query 与 `#hash`）。
+pub fn strip_query_param(name: &str) {
+  #[cfg(target_arch = "wasm32")]
+  if let Some(w) = web_sys::window() {
+    let loc = w.location();
+    let Ok(search) = loc.search() else { return };
+    let Some(new_search) = remove_query_param_from_search(&search, name) else { return };
+    let pathname = loc.pathname().unwrap_or_else(|_| "/".to_string());
+    let hash = loc.hash().unwrap_or_default();
+    let next_url = format!("{pathname}{new_search}{hash}");
+    if let Ok(history) = w.history() {
+      let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&next_url));
+    }
+  }
+  #[cfg(not(target_arch = "wasm32"))]
+  let _ = name;
+}
+
 /// 当查询串里已包含 `lang=` 参数时，按目标语言同步它：
 /// - 切回站点默认语言时移除 `lang` 参数，还原规范无参 URL；
 /// - 切到非默认语言时更新为 `lang=<next_code>`；
@@ -559,7 +602,21 @@ pub fn PageTitle(title: String) -> Element {
 
 #[cfg(test)]
 mod tests {
-  use super::rewrite_lang_search;
+  use super::{remove_query_param_from_search, rewrite_lang_search};
+
+  #[test]
+  fn remove_query_param_strips_target_and_preserves_others() {
+    assert_eq!(remove_query_param_from_search("", "checkout_order"), None);
+    assert_eq!(remove_query_param_from_search("?lang=en", "checkout_order"), None);
+    assert_eq!(
+      remove_query_param_from_search("?checkout_order=RIE1", "checkout_order"),
+      Some(String::new())
+    );
+    assert_eq!(
+      remove_query_param_from_search("?lang=en&checkout_order=RIE1&tab=2", "checkout_order"),
+      Some("?lang=en&tab=2".to_string())
+    );
+  }
 
   #[test]
   fn rewrite_lang_search_ignores_urls_without_lang_param() {
