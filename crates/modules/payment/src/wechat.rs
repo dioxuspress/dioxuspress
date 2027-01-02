@@ -414,6 +414,8 @@ mod tests {
       client_ip: None,
       return_path: String::new(),
       provider_product_id: None,
+      metadata: Default::default(),
+      customer_email: None,
     };
     match p.build_order(&req) {
       Ok(OrderCall::Http(pr)) => {
@@ -450,6 +452,8 @@ mod tests {
       client_ip: None,
       return_path: String::new(),
       provider_product_id: None,
+      metadata: Default::default(),
+      customer_email: None,
     };
     assert_eq!(
       p.parse_order_response(&req, r#"{"code_url":"weixin://wxpay/x"}"#).unwrap(),
@@ -572,6 +576,8 @@ mod tests {
       client_ip: None,
       return_path: String::new(),
       provider_product_id: None,
+      metadata: Default::default(),
+      customer_email: None,
     };
     let OrderCall::Http(pr) = p.build_order(&req).unwrap() else {
       panic!("expected http native order");

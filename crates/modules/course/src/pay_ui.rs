@@ -487,6 +487,9 @@ pub fn MyOrdersPage() -> Element {
                                                       ProductKind::Course => rsx! {
                                                           Link { to: format!("/course/{}", o.product_ref), class: "hover:text-primary", "{o.product_ref}" }
                                                       },
+                                                      ProductKind::Membership => rsx! {
+                                                          span { "{t(lang, \"pay.pro\")} · {o.product_ref}" }
+                                                      },
                                                       ProductKind::Tip => rsx! {
                                                           span { "{t(lang, \"pay.orders.tip\")} · " }
                                                           Link { to: o.product_ref.clone(), class: "text-slate-400 hover:text-primary", "{o.product_ref}" }

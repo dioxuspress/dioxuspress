@@ -237,6 +237,7 @@ fn OrdersSection() -> Element {
                                     };
                                     let kind = match o.product_kind {
                                         module_course::product::ProductKind::Course => "课程",
+                                        module_course::product::ProductKind::Membership => "会员",
                                         module_course::product::ProductKind::Tip => "打赏",
                                     };
                                     rsx! {

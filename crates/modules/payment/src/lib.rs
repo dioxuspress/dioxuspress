@@ -17,7 +17,7 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -71,12 +71,35 @@ pub struct OrderRequest {
   /// 付款用户 IP（微信 h5 必填；其余场景可空）。
   #[serde(default)]
   pub client_ip: Option<String>,
-  /// 付款后（支付宝同步返回）/ 取消时（Stripe）回到的站内路径，如 `/course/rust-basics`。
+  /// 付款后（支付宝同步返回）/ 取消时（Stripe）/ 结账成功回跳（Creem）回到的站内路径，如 `/course/rust-basics`。
   #[serde(default)]
   pub return_path: String,
   /// 可选的网关侧商品目录 ID（如 Creem `product_id`，缺省时由 Provider 回退全局配置）。
   #[serde(default)]
   pub provider_product_id: Option<String>,
+  /// 透传给网关的业务元数据（如 `user_id`、`product_kind`、`plan_id`；Creem 会沿 `subscription.*` 回传）。
+  #[serde(default)]
+  pub metadata: BTreeMap<String, String>,
+  /// 可选买家邮箱（用于 Creem 收银台预填 `customer.email`）。
+  #[serde(default)]
+  pub customer_email: Option<String>,
+}
+
+/// 校验并返回安全的站内相对回跳路径（仅允许单 `/` 开头的纯路径，拒绝协议相对 `//`、外链、`..`、空白、控制字符、`\`、`?` 与 `#`）。
+pub fn sanitize_return_path(raw: &str) -> Option<&str> {
+  let trimmed = raw.trim();
+  if trimmed.is_empty()
+    || trimmed.len() > 256
+    || !trimmed.starts_with('/')
+    || trimmed.starts_with("//")
+    || trimmed.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '?' | '#'))
+  {
+    return None;
+  }
+  if trimmed.split('/').any(|seg| seg == "." || seg == "..") {
+    return None;
+  }
+  Some(trimmed)
 }
 
 /// 需要宿主发出的网关 HTTP 请求（Provider 只构造，不发送）。
@@ -353,5 +376,31 @@ mod tests {
   fn pay_error_display_is_categorized() {
     assert!(PayError::Unconfigured("缺 ALIPAY_APP_ID".into()).to_string().contains("未配置"));
     assert!(PayError::Gateway("insufficient balance".into()).to_string().contains("网关错误"));
+  }
+
+  #[test]
+  fn sanitize_return_path_allows_clean_site_paths_and_rejects_open_redirects() {
+    for good in ["/", "/pricing", "/me/orders", "/course/rust-basics/01-ch/01-le"] {
+      assert_eq!(sanitize_return_path(good), Some(good), "{good}");
+    }
+    assert_eq!(sanitize_return_path("  /pricing  "), Some("/pricing"));
+    for bad in [
+      "",
+      "   ",
+      "pricing",
+      "//evil.com/steal",
+      "https://evil.com/pricing",
+      "javascript:alert(1)",
+      "/course/../admin",
+      "/course/./x",
+      "/pricing?next=https://evil.com",
+      "/pricing#frag",
+      "/pricing\\evil",
+      "/pricing\nSet-Cookie: a=1",
+    ] {
+      assert_eq!(sanitize_return_path(bad), None, "{bad}");
+    }
+    let overlong = format!("/{}", "a".repeat(260));
+    assert_eq!(sanitize_return_path(&overlong), None);
   }
 }

@@ -80,31 +80,43 @@ pub struct Pricing {
 }
 
 impl Pricing {
-  /// 该地区看到的标价。
+  /// 该地区看到的标价（若主价未设/为 0 但存在正数美元价，则统一按 USD 标示）。
   pub fn list_price(&self, region: Region) -> Price {
     match (region, self.price_usd) {
-      (Region::Overseas, Some(usd)) => Price { amount: usd, currency: "USD".to_string() },
+      (Region::Overseas, Some(usd)) if usd > 0 => {
+        Price { amount: usd, currency: "USD".to_string() }
+      }
+      (_, Some(usd)) if self.price <= 0 && usd > 0 => {
+        Price { amount: usd, currency: "USD".to_string() }
+      }
       _ => Price { amount: self.price, currency: self.currency.clone() },
     }
   }
 
   /// 下单报价（DI3 / §16）：
-  /// - 支付宝 / 微信：只收人民币；
-  /// - Stripe：收该地区标价；
-  /// - Creem：作为国际 MoR 只走 USD（优先 `price_usd`，其次主币种为 USD 时用 `price`）。
+  /// - 支付宝 / 微信：只收正数人民币；
+  /// - Stripe：收该地区标价（要求金额 > 0）；
+  /// - Creem：作为国际 MoR 只走正数 USD（优先 `price_usd`，其次主币种为 USD 时用 `price`）。
   ///
   /// 错误是 i18n key（`pay.err.*`）。
   pub fn quote(&self, provider: &str, region: Region) -> Result<Price, &'static str> {
     match provider {
-      "alipay" | "wechat" if self.currency == "CNY" => {
+      "alipay" | "wechat" if self.currency == "CNY" && self.price > 0 => {
         Ok(Price { amount: self.price, currency: "CNY".to_string() })
       }
       "alipay" | "wechat" => Err("pay.err.no_cny"),
-      "stripe" => Ok(self.list_price(region)),
+      "stripe" => {
+        let p = self.list_price(region);
+        if p.amount > 0 {
+          Ok(p)
+        } else {
+          Err("pay.err.bad_request")
+        }
+      }
       "creem" => {
-        if let Some(usd) = self.price_usd {
+        if let Some(usd) = self.price_usd.filter(|&u| u > 0) {
           Ok(Price { amount: usd, currency: "USD".to_string() })
-        } else if self.currency.eq_ignore_ascii_case("USD") {
+        } else if self.currency.eq_ignore_ascii_case("USD") && self.price > 0 {
           Ok(Price { amount: self.price, currency: "USD".to_string() })
         } else {
           Err("pay.err.no_usd")
@@ -270,6 +282,14 @@ mod tests {
     assert_eq!(with_usd.quote("creem", Region::Overseas), Ok(price(1499, "USD")));
     assert_eq!(cny_only.quote("creem", Region::Mainland), Err("pay.err.no_usd"));
     assert_eq!(cny_only.quote("creem", Region::Overseas), Err("pay.err.no_usd"));
+
+    // USD-only membership plan (price = 0 CNY, price_usd = 900) rejects domestic CNY gateways
+    let usd_only = Pricing { price: 0, currency: "CNY".into(), price_usd: Some(900) };
+    assert_eq!(usd_only.list_price(Region::Mainland), price(900, "USD"));
+    assert_eq!(usd_only.quote("wechat", Region::Mainland), Err("pay.err.no_cny"));
+    assert_eq!(usd_only.quote("alipay", Region::Mainland), Err("pay.err.no_cny"));
+    assert_eq!(usd_only.quote("creem", Region::Mainland), Ok(price(900, "USD")));
+    assert_eq!(usd_only.quote("stripe", Region::Mainland), Ok(price(900, "USD")));
   }
 
   #[test]

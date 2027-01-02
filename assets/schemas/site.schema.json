@@ -384,6 +384,144 @@
         }
       ]
     },
+    "MembershipPlan": {
+      "description": "单个 Pro 会员套餐配置。",
+      "properties": {
+        "badge": {
+          "default": null,
+          "description": "可选高亮角标（如 `\"最受欢迎\"` / `\"省 30%\"`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "badge_en": {
+          "default": null,
+          "description": "可选高亮角标英文覆盖。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "billing_mode": {
+          "default": "one_time",
+          "description": "计费模式：`\"one_time\"`（预付时长卡，默认）或 `\"recurring\"`（Creem 自动续费订阅）。",
+          "enum": [
+            "one_time",
+            "recurring"
+          ],
+          "type": "string"
+        },
+        "creem_product_id": {
+          "default": null,
+          "description": "Creem 商品 ID（`recurring` 必填；`one_time` 可选，缺省回退 `CREEM_DEFAULT_PRODUCT_ID`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "currency": {
+          "default": "CNY",
+          "description": "主价格币种（默认 `\"CNY\"`）。",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "description": "套餐简介（中文或默认语言）。",
+          "type": "string"
+        },
+        "description_en": {
+          "default": null,
+          "description": "套餐简介英文覆盖（可选）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "duration_days": {
+          "default": 0,
+          "description": "有效时长（天）：`one_time` 必填 `1..=36500`；`recurring` 可选（0..=36500，实际到期日以网关周期为准）。",
+          "format": "int64",
+          "type": "integer"
+        },
+        "features": {
+          "default": [],
+          "description": "权益要点列表（中文或默认语言）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "features_en": {
+          "default": [],
+          "description": "权益要点列表英文覆盖（可选）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "highlight": {
+          "default": false,
+          "description": "是否作为推荐套餐高亮展示。",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "套餐唯一标识（安全 slug，如 `\"pro-monthly\"`、`\"pro-yearly\"`、`\"pro-lifetime\"`）。",
+          "type": "string"
+        },
+        "name": {
+          "description": "套餐名称（中文或默认语言）。",
+          "type": "string"
+        },
+        "name_en": {
+          "default": null,
+          "description": "套餐名称英文覆盖（可选）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "price": {
+          "default": 0,
+          "description": "主价格（分，CNY 为人民币分；设 `0` 表示仅通过 `price_usd` 售卖）。",
+          "format": "int64",
+          "type": "integer"
+        },
+        "price_usd": {
+          "default": null,
+          "description": "海外价格（美分，可选；Creem 渠道必填 `> 0`）。",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "MembershipSettings": {
+      "description": "会员自助购买配置（`site.json::membership`）。默认 `enabled: false`（零破坏兼容）。",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "总开关：仅开启且至少存在一套有效套餐时，在 `/pricing` 与 Pro 课程付费墙展示自助购买入口。",
+          "type": "boolean"
+        },
+        "plans": {
+          "default": [],
+          "description": "会员套餐列表（按配置顺序展示，支持 `one_time` 预付时长卡与 `recurring` Creem 周期订阅）。",
+          "items": {
+            "$ref": "#/$defs/MembershipPlan"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "ModerationSettings": {
       "description": "审核功能在 site.json 中的配置块。**默认 disabled**，意味着评论 / 话题 /\n标注的提交路径不会调用任何 LLM。",
       "properties": {
@@ -739,6 +877,14 @@
         "string",
         "null"
       ]
+    },
+    "membership": {
+      "$ref": "#/$defs/MembershipSettings",
+      "default": {
+        "enabled": false,
+        "plans": []
+      },
+      "description": "M6 会员自助购买配置（默认关闭，支持预付时长卡与 Creem 周期订阅）。"
     },
     "moderation": {
       "$ref": "#/$defs/ModerationSettings",

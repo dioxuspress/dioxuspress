@@ -341,6 +341,8 @@ mod tests {
       client_ip: None,
       return_path: "/course/rust-basics".into(),
       provider_product_id: None,
+      metadata: Default::default(),
+      customer_email: None,
     };
     let OrderCall::Http(pr) = provider().build_order(&req).unwrap() else {
       panic!("Stripe 下单需要 HTTP");
@@ -369,6 +371,8 @@ mod tests {
       client_ip: None,
       return_path: String::new(),
       provider_product_id: None,
+      metadata: Default::default(),
+      customer_email: None,
     };
     let p = provider();
     assert_eq!(

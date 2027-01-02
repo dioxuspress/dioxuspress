@@ -1,4 +1,4 @@
-//! 订单卖的是什么（FEATURE_TIERS.md §6）：课程或打赏。client / server 共用。
+//! 订单卖的是什么（FEATURE_TIERS.md §6 + M6）：课程、会员或打赏。client / server 共用。
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +10,8 @@ use crate::pricing::Pricing;
 pub enum ProductKind {
   /// `product_ref` = 课程 slug；付款后发课程权益。
   Course,
+  /// `product_ref` = 会员套餐 `plan_id`；付款后开通/续期 Pro 会员。
+  Membership,
   /// `product_ref` = 打赏发生的页面路径；付款后不发货。
   Tip,
 }
@@ -18,6 +20,7 @@ impl ProductKind {
   pub fn as_str(self) -> &'static str {
     match self {
       ProductKind::Course => "course",
+      ProductKind::Membership => "membership",
       ProductKind::Tip => "tip",
     }
   }
@@ -25,6 +28,7 @@ impl ProductKind {
   pub fn parse(s: &str) -> Option<Self> {
     match s {
       "course" => Some(ProductKind::Course),
+      "membership" => Some(ProductKind::Membership),
       "tip" => Some(ProductKind::Tip),
       _ => None,
     }
@@ -32,17 +36,19 @@ impl ProductKind {
 
   /// 付款后是否发课程权益（退款时同样据此撤销）。
   pub fn grants_entitlement(self) -> bool {
-    match self {
-      ProductKind::Course => true,
-      ProductKind::Tip => false,
-    }
+    matches!(self, ProductKind::Course)
+  }
+
+  /// 付款后是否发 Pro 会员时长（与单课权益独立）。
+  pub fn grants_membership(self) -> bool {
+    matches!(self, ProductKind::Membership)
   }
 
   /// 该商品种类是否允许使用指定支付网关。
-  /// Creem 作为 Merchant of Record 不支持无具体数字交付物的纯打赏，仅向付费课程开放。
+  /// Creem 作为 Merchant of Record 不支持无具体数字交付物的纯打赏，向付费课程与 Pro 会员开放。
   pub fn allows_provider(self, provider: &str) -> bool {
     match self {
-      ProductKind::Course => true,
+      ProductKind::Course | ProductKind::Membership => true,
       ProductKind::Tip => crate::pricing::provider_allows_tip(provider),
     }
   }
@@ -119,24 +125,30 @@ mod tests {
 
   #[test]
   fn kind_wire_roundtrip() {
-    for k in [ProductKind::Course, ProductKind::Tip] {
+    for k in [ProductKind::Course, ProductKind::Membership, ProductKind::Tip] {
       assert_eq!(ProductKind::parse(k.as_str()), Some(k));
     }
-    assert_eq!(ProductKind::parse("membership"), None);
+    assert_eq!(ProductKind::parse("unknown"), None);
   }
 
   #[test]
-  fn only_courses_grant_entitlements() {
+  fn only_courses_grant_entitlements_and_only_membership_grants_membership() {
     assert!(ProductKind::Course.grants_entitlement());
+    assert!(!ProductKind::Membership.grants_entitlement());
     assert!(!ProductKind::Tip.grants_entitlement());
+    assert!(!ProductKind::Course.grants_membership());
+    assert!(ProductKind::Membership.grants_membership());
+    assert!(!ProductKind::Tip.grants_membership());
   }
 
   #[test]
-  fn creem_is_restricted_to_deliverable_courses_only() {
+  fn creem_is_restricted_to_deliverable_courses_and_memberships() {
     assert!(ProductKind::Course.allows_provider("creem"));
+    assert!(ProductKind::Membership.allows_provider("creem"));
     assert!(!ProductKind::Tip.allows_provider("creem"));
     for provider in ["alipay", "wechat", "stripe"] {
       assert!(ProductKind::Course.allows_provider(provider));
+      assert!(ProductKind::Membership.allows_provider(provider));
       assert!(ProductKind::Tip.allows_provider(provider));
     }
   }

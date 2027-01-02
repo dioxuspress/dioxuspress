@@ -1681,6 +1681,11 @@ pub async fn grant_membership(user_id: i32, days: i64) -> Result<(), ServerFnErr
       expires_at: Set(new_expiry),
       source: Set("admin_grant".to_string()),
       updated_at: Set(now),
+      plan_id: Set(None),
+      provider: Set(None),
+      provider_customer_id: Set(None),
+      provider_subscription_id: Set(None),
+      subscription_status: Set(None),
     };
     membership::Entity::insert(am)
       .on_conflict(
@@ -2263,6 +2268,8 @@ async fn start_payment(
     client_ip: None,
     return_path: c.return_path,
     provider_product_id: c.provider_product_id,
+    metadata: Default::default(),
+    customer_email: None,
   };
   let action = host::execute_order(gateway, &pay_req).await.map_err(pay_err)?;
   // kind 标签保持旧协议：二维码 → qrcode；微信 h5 → h5；其余跳转 → redirect。

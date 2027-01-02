@@ -13,9 +13,24 @@ pub struct Model {
   /// 会员层级，目前仅 `pro`。
   pub tier: String,
   pub expires_at: DateTimeWithTimeZone,
-  /// 来源：purchase | admin_grant | …
+  /// 来源：purchase | creem_subscription | admin_grant | …
   pub source: String,
   pub updated_at: DateTimeWithTimeZone,
+  /// 对应 `site.json::membership.plans[].id`（预付时长卡或订阅套餐 ID）。
+  #[serde(default)]
+  pub plan_id: Option<String>,
+  /// 关联支付渠道（`creem` | `wechat` | `alipay` | `stripe`）。
+  #[serde(default)]
+  pub provider: Option<String>,
+  /// 网关侧客户 ID（如 Creem `cust_...`，用于生成 Customer Billing Portal 链接）。
+  #[serde(default)]
+  pub provider_customer_id: Option<String>,
+  /// 网关侧订阅 ID（如 Creem `sub_...`）。
+  #[serde(default)]
+  pub provider_subscription_id: Option<String>,
+  /// 订阅生命周期状态：`active` | `trialing` | `scheduled_cancel` | `past_due` | `unpaid` | `paused` | `canceled` | `expired`。
+  #[serde(default)]
+  pub subscription_status: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

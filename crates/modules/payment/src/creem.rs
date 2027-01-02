@@ -324,6 +324,8 @@ mod tests {
       client_ip: None,
       return_path: "/course/rust-systems".into(),
       provider_product_id: product_id.map(ToString::to_string),
+      metadata: Default::default(),
+      customer_email: None,
     }
   }
 
