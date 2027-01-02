@@ -143,7 +143,7 @@ pub fn SearchModal() -> Element {
   rsx! {
       Dialog { open: open(), on_open_change: move |v| open.set(v),
           DialogOverlay { class: "z-[100] bg-slate-900/50 backdrop-blur-sm" }
-          DialogContent { class: "z-[100] top-24 max-w-2xl translate-y-0 gap-0 overflow-hidden rounded-xl p-0 shadow-2xl",
+          DialogContent { class: "z-[100] mt-[min(10dvh,6rem)] max-h-[calc(90dvh-8px)] max-w-2xl gap-0 overflow-hidden rounded-xl p-0 shadow-2xl",
               DialogTitle { class: "sr-only", "{t(lang, \"search.button\")}" }
               Command {
                   class: "rounded-none",
@@ -193,7 +193,7 @@ pub fn SearchModal() -> Element {
                       }
                   }
                   // 结果
-                  CommandList { class: "max-h-[60vh]",
+                  CommandList { class: "max-h-[60dvh]",
                       if hits().is_empty() && !query().trim().is_empty() && !loading() {
                           CommandEmpty { "{t(lang, \"search.no_results\")}" }
                       } else if hits().is_empty() {
@@ -292,12 +292,12 @@ fn HitRow(hit: SearchHit) -> Element {
   rsx! {
       div {
           div { class: "flex items-center gap-2 mb-1",
-              span { class: "text-[10px] px-1.5 py-0.5 rounded font-medium uppercase tracking-wide {badge_class}",
+              span { class: "shrink-0 text-[10px] px-1.5 py-0.5 rounded font-medium uppercase tracking-wide {badge_class}",
                   "{badge_label}"
               }
-              span { class: "text-xs text-slate-400 truncate", "{hit.url}" }
+              span { class: "truncate text-xs text-muted-foreground", "{hit.url}" }
               if !hit.created_at.is_empty() {
-                  span { class: "text-xs text-slate-400", "· {hit.created_at}" }
+                  span { class: "shrink-0 text-xs text-muted-foreground", "· {hit.created_at}" }
               }
           }
           div { class: "text-sm font-semibold text-slate-900 dark:text-white truncate", "{hit.title}" }

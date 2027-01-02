@@ -3,7 +3,11 @@
 > 在 rustineverything.app 迁移到 [`dioxus-shadcn`](https://github.com/dioxuspress/dioxus-ui) 的过程中（计划见 [`DIOXUS_UI_MIGRATION.md`](DIOXUS_UI_MIGRATION.md)），
 > 记录组件库本身的问题与改进点，之后整理成 dioxus-ui 的 issue / RFC。
 
-## 汇总（2026-12-24，本站已升级至 dioxus-shadcn 0.10.0）
+## 汇总（2027-01-02，dioxus-shadcn 0.13.0）
+
+从 0.10.0 升至 0.13.0 时，保留各模块的 Cargo feature 清单和站点主题。四个档位共用一份 CSS，继续由 `scripts/tw-sources.mjs` 读取锁定版本的源码目录，避免只扫描默认档位漏掉可选组件。升级后在 `crates/app` 执行 `npm run build`，检查四档的服务端和 Web 构建，并在 Chrome 与 WebKit 回归移动菜单、搜索弹窗和代码标签页。
+
+本站的搜索弹窗原先用固定的顶部偏移。0.13.0 的 Dialog 默认通过外边距居中，叠加旧偏移后，在 844 × 390 下搜索 20 条结果会越过屏幕底部 14 px。搜索页改用随视口变化的上边距和最大高度。回归时检查弹窗边界、320 px 下的结果标签、按 Esc 关闭后的焦点以及重新打开时的输入焦点。
 
 没有待上游处理的条目。
 
